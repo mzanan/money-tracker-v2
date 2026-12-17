@@ -47,14 +47,30 @@ const eslintConfig = defineConfig([
     settings: { next: { rootDir: path.join(import.meta.dirname, webDir) } },
   },
   {
-    files: ["packages/shared/**/*.{ts,tsx}"],
+    files: ["packages/shared/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
     rules: {
+      "no-restricted-syntax": [
+        "error",
+        solidButtonRule,
+        {
+          selector: "ImportExpression",
+          message:
+            "packages/shared is pure TypeScript: no dynamic imports, use a static import.",
+        },
+      ],
       "no-restricted-imports": [
         "error",
         {
           patterns: [
             {
-              group: ["react", "react/*", "react-dom", "react-dom/*"],
+              group: [
+                "react",
+                "react/*",
+                "react-dom",
+                "react-dom/*",
+                "react-native",
+                "react-native/*",
+              ],
               message: "packages/shared is pure TypeScript: no React.",
             },
             {
@@ -62,7 +78,14 @@ const eslintConfig = defineConfig([
               message: "packages/shared is pure TypeScript: no Next.js.",
             },
             {
-              group: ["convex", "convex/*", "@money-tracker/backend", "@money-tracker/backend/*"],
+              group: [
+                "convex",
+                "convex/*",
+                "convex-*",
+                "@convex-dev/*",
+                "@money-tracker/backend",
+                "@money-tracker/backend/*",
+              ],
               message: "packages/shared is pure TypeScript: no Convex.",
             },
             {

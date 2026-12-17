@@ -11,5 +11,5 @@
     "noUncheckedIndexedAccess": true,
     "types": []
   },
-  "include": ["src/**/*.ts", "vitest.config.ts"]
+  "include": ["src/**/*.ts", "src/**/*.mts", "src/**/*.cts", "vitest.config.ts"]
 }
