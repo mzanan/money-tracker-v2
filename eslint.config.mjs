@@ -97,6 +97,68 @@ const eslintConfig = defineConfig([
       ],
     },
   },
+  {
+    files: ["packages/backend/convex/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+    ignores: [
+      "packages/backend/convex/functions.ts",
+      "packages/backend/convex/_generated/**",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/_generated/**"],
+              importNames: [
+                "query",
+                "mutation",
+                "action",
+                "httpAction",
+                "internalQuery",
+                "internalMutation",
+                "internalAction",
+              ],
+              message:
+                "Use the builders in convex/functions.ts so the user is always resolved from ctx.auth.",
+            },
+            {
+              group: ["convex/server"],
+              importNames: [
+                "queryGeneric",
+                "mutationGeneric",
+                "actionGeneric",
+                "httpActionGeneric",
+                "internalQueryGeneric",
+                "internalMutationGeneric",
+                "internalActionGeneric",
+              ],
+              message:
+                "Use the builders in convex/functions.ts so the user is always resolved from ctx.auth.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["packages/backend/convex/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+    ignores: [
+      "packages/backend/convex/**/*.*.*",
+      "packages/backend/convex/_generated/**",
+    ],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        solidButtonRule,
+        {
+          selector: "ImportExpression",
+          message:
+            "Import statically so the builder ban and the isolation suite see every import.",
+        },
+      ],
+    },
+  },
   globalIgnores([
     "**/.next/**",
     "**/out/**",
