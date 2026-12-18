@@ -109,7 +109,7 @@ const eslintConfig = defineConfig([
         {
           patterns: [
             {
-              group: ["**/_generated/server", "**/_generated/server.*"],
+              group: ["**/_generated/**"],
               importNames: [
                 "query",
                 "mutation",
@@ -137,6 +137,24 @@ const eslintConfig = defineConfig([
                 "Use the builders in convex/functions.ts so the user is always resolved from ctx.auth.",
             },
           ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["packages/backend/convex/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+    ignores: [
+      "packages/backend/convex/**/*.*.*",
+      "packages/backend/convex/_generated/**",
+    ],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        solidButtonRule,
+        {
+          selector: "ImportExpression",
+          message:
+            "Import statically so the builder ban and the isolation suite see every import.",
         },
       ],
     },

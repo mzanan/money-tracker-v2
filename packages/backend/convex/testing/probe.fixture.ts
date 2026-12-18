@@ -66,3 +66,18 @@ export const retoken = userMutation({
   handler: async (ctx, { tokenIdentifier }) =>
     ctx.db.patch("users", ctx.user._id, { tokenIdentifier }),
 });
+
+export const readScheduled = userQuery({
+  args: {},
+  handler: async (ctx) => ctx.db.system.query("_scheduled_functions").collect(),
+});
+
+export const readScheduledInMutation = userMutation({
+  args: {},
+  handler: async (ctx) => ctx.db.system.query("_scheduled_functions").collect(),
+});
+
+export const exposedKeys = userQuery({
+  args: {},
+  handler: async (ctx) => Object.keys(ctx.db).sort(),
+});

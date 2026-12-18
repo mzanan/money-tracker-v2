@@ -58,6 +58,15 @@ const probe = {
   retoken: makeFunctionReference<"mutation", { tokenIdentifier: string }, null>(
     `${path}:retoken`,
   ),
+  readScheduled: makeFunctionReference<"query", None, unknown[]>(
+    `${path}:readScheduled`,
+  ),
+  readScheduledInMutation: makeFunctionReference<"mutation", None, unknown[]>(
+    `${path}:readScheduledInMutation`,
+  ),
+  exposedKeys: makeFunctionReference<"query", None, string[]>(
+    `${path}:exposedKeys`,
+  ),
   requireProbe: makeFunctionReference<
     "query",
     { probeId: Id<"probe"> },
@@ -171,6 +180,26 @@ describe("the wrapped ctx.db enforces row rules without help from the handler", 
     ).rejects.toThrow(/write access not allowed/);
     const alice = await t.run((ctx) => ctx.db.get("users", aliceId));
     expect(alice?.tokenIdentifier).toBe("https://clerk.test|user_alice");
+  });
+
+  it("system tables are sealed in user functions", async () => {
+    const { asAlice } = await withProbe();
+    await expect(asAlice.query(probe.readScheduled, {})).rejects.toThrow(
+      /System tables are not available/,
+    );
+    await expect(
+      asAlice.mutation(probe.readScheduledInMutation, {}),
+    ).rejects.toThrow(/System tables are not available/);
+  });
+
+  it("the scoped reader exposes only its public methods", async () => {
+    const { asAlice } = await withProbe();
+    expect(await asAlice.query(probe.exposedKeys, {})).toEqual([
+      "get",
+      "normalizeId",
+      "query",
+      "system",
+    ]);
   });
 
   it("signIn rejects a token without an email", async () => {

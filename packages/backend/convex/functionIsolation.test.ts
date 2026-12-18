@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isTrustedFunction } from "./functions";
 import type { IsolationCases } from "./testing/isolation.fixture";
 import { setup, snapshotOf } from "./testing/harness.fixture";
 
@@ -8,11 +9,12 @@ interface RegisteredFunction {
   isQuery?: boolean;
   isMutation?: boolean;
   isAction?: boolean;
+  isHttp?: boolean;
 }
 
-const functionModules = import.meta.glob<Record<string, unknown>>(
-  ["./**/*.{ts,js,mts,cts,mjs,cjs}", "!./**/*.*.*", "!./_generated/**"],
-  { eager: true },
+const importedModules = import.meta.glob<Record<string, unknown>>(
+  ["./**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}", "!./**/*.*.*", "!./_generated/**"],
+  { eager: true, exhaustive: true },
 );
 
 const caseModules = import.meta.glob<{ isolationCases: IsolationCases }>(
@@ -20,28 +22,46 @@ const caseModules = import.meta.glob<{ isolationCases: IsolationCases }>(
   { eager: true },
 );
 
-function isPublicFunction(value: unknown): boolean {
-  const fn = value as RegisteredFunction | null;
-  return Boolean(fn?.isPublic && (fn.isQuery || fn.isMutation || fn.isAction));
+function isDeployedModule(path: string): boolean {
+  const base = path.split("/").pop() ?? "";
+  return (
+    !base.startsWith(".") &&
+    !base.startsWith("#") &&
+    base !== "schema.ts" &&
+    base !== "schema.js" &&
+    !path.includes(" ")
+  );
 }
 
-const publicEntries = Object.entries(functionModules).flatMap(
-  ([path, exports]) => {
+function isRegistered(value: unknown): value is RegisteredFunction {
+  const fn = value as RegisteredFunction | null;
+  return Boolean(fn?.isQuery || fn?.isMutation || fn?.isAction || fn?.isHttp);
+}
+
+const registeredEntries = Object.entries(importedModules)
+  .filter(([path]) => isDeployedModule(path))
+  .flatMap(([path, exports]) => {
     const moduleName = path.replace(/^\.\//, "").replace(/\.[^.]+$/, "");
     return Object.entries(exports)
-      .filter(([, value]) => isPublicFunction(value))
+      .filter(([, value]) => isRegistered(value))
       .map(([name, value]) => ({
         name: `${moduleName}:${name}`,
         fn: value as RegisteredFunction,
       }));
-  },
+  });
+
+const publicEntries = registeredEntries.filter(
+  ({ fn }) => fn.isPublic && !fn.isHttp,
 );
 
 const publicFunctions = publicEntries.map(({ name }) => name).sort();
 
+function argsOf(fn: RegisteredFunction): { type?: string } {
+  return JSON.parse(fn.exportArgs?.() ?? "{}");
+}
+
 function takesUserId(fn: RegisteredFunction): boolean {
-  const args = fn.exportArgs?.() ?? "";
-  return /"userId"|"tableName":"users"/.test(args);
+  return /"userId"|"tableName":"users"/.test(fn.exportArgs?.() ?? "");
 }
 
 const cases: IsolationCases = Object.assign(
@@ -52,6 +72,20 @@ const cases: IsolationCases = Object.assign(
 describe("every public function keeps two users apart", () => {
   it("has one isolation case per public function and no stale case", () => {
     expect(Object.keys(cases).sort()).toEqual(publicFunctions);
+  });
+
+  it("every registered function comes from the builders in functions.ts", () => {
+    const untrusted = registeredEntries
+      .filter(({ fn }) => !isTrustedFunction(fn))
+      .map(({ name }) => name);
+    expect(untrusted).toEqual([]);
+  });
+
+  it("every public function validates its arguments as an object", () => {
+    const unvalidated = publicEntries
+      .filter(({ fn }) => argsOf(fn).type !== "object")
+      .map(({ name }) => name);
+    expect(unvalidated).toEqual([]);
   });
 
   it("no public function takes a user id argument", () => {

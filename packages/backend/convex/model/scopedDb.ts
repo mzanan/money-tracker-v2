@@ -37,8 +37,29 @@ function withoutUndefined(row: Row): Row {
   );
 }
 
-export function scopedReader(ctx: unknown, db: Reader, user: Doc<"users">) {
-  return wrapDatabaseReader(ctx, db, rowRules(user), rowRulesConfig);
+const sealedSystem = new Proxy(
+  {},
+  {
+    get() {
+      throw new Error(
+        "System tables are not available through the user-scoped db",
+      );
+    },
+  },
+);
+
+export function scopedReader(
+  ctx: unknown,
+  db: Reader,
+  user: Doc<"users">,
+): Reader {
+  const wrapped = wrapDatabaseReader(ctx, db, rowRules(user), rowRulesConfig);
+  return {
+    system: sealedSystem,
+    get: wrapped.get.bind(wrapped),
+    query: wrapped.query.bind(wrapped),
+    normalizeId: wrapped.normalizeId.bind(wrapped),
+  } as unknown as Reader;
 }
 
 export function scopedWriter(
@@ -64,7 +85,7 @@ export function scopedWriter(
   }
 
   return {
-    system: wrapped.system,
+    system: sealedSystem,
     vars: wrapped.vars,
     get: wrapped.get.bind(wrapped),
     query: wrapped.query.bind(wrapped),

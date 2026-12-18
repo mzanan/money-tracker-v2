@@ -40,52 +40,87 @@ function writerFor(ctx: MutationCtx, user: Doc<"users">) {
 
 const userIdArgs = { userId: v.id("users") };
 
-export const userQuery = customQuery(
-  rawQuery,
-  customCtx(async (ctx) => readerFor(ctx, await getCurrentUser(ctx))),
+const trustedFunctions = new WeakSet<object>();
+
+function tracked<Builder>(builder: Builder): Builder {
+  return ((definition: unknown) => {
+    const registered = (builder as (definition: unknown) => object)(definition);
+    trustedFunctions.add(registered);
+    return registered;
+  }) as Builder;
+}
+
+export function isTrustedFunction(value: unknown): boolean {
+  return (
+    (typeof value === "function" || typeof value === "object") &&
+    value !== null &&
+    trustedFunctions.has(value)
+  );
+}
+
+export const userQuery = tracked(
+  customQuery(
+    rawQuery,
+    customCtx(async (ctx) => readerFor(ctx, await getCurrentUser(ctx))),
+  ),
 );
 
-export const userMutation = customMutation(
-  rawMutation,
-  customCtx(async (ctx) => writerFor(ctx, await getCurrentUser(ctx))),
+export const userMutation = tracked(
+  customMutation(
+    rawMutation,
+    customCtx(async (ctx) => writerFor(ctx, await getCurrentUser(ctx))),
+  ),
 );
 
-export const signInMutation = customMutation(
-  rawMutation,
-  customCtx(async (ctx) => writerFor(ctx, await upsertCurrentUser(ctx))),
+export const signInMutation = tracked(
+  customMutation(
+    rawMutation,
+    customCtx(async (ctx) => writerFor(ctx, await upsertCurrentUser(ctx))),
+  ),
 );
 
-export const viewerQuery = customQuery(
-  rawInternalQuery,
-  customCtx(async (ctx) => readerFor(ctx, await getCurrentUser(ctx))),
+export const viewerQuery = tracked(
+  customQuery(
+    rawInternalQuery,
+    customCtx(async (ctx) => readerFor(ctx, await getCurrentUser(ctx))),
+  ),
 );
 
-export const userAction = customAction(
-  rawAction,
-  customCtx(async (ctx) => {
-    const userId: Id<"users"> = await ctx.runQuery(internal.users.viewerId, {});
-    return { userId };
+export const userAction = tracked(
+  customAction(
+    rawAction,
+    customCtx(async (ctx) => {
+      const userId: Id<"users"> = await ctx.runQuery(
+        internal.users.viewerId,
+        {},
+      );
+      return { userId };
+    }),
+  ),
+);
+
+export const internalUserQuery = tracked(
+  customQuery(rawInternalQuery, {
+    args: userIdArgs,
+    input: async (ctx, { userId }) => ({
+      ctx: readerFor(ctx, await requireUserById(ctx, userId)),
+      args: {},
+    }),
   }),
 );
 
-export const internalUserQuery = customQuery(rawInternalQuery, {
-  args: userIdArgs,
-  input: async (ctx, { userId }) => ({
-    ctx: readerFor(ctx, await requireUserById(ctx, userId)),
-    args: {},
+export const internalUserMutation = tracked(
+  customMutation(rawInternalMutation, {
+    args: userIdArgs,
+    input: async (ctx, { userId }) => ({
+      ctx: writerFor(ctx, await requireUserById(ctx, userId)),
+      args: {},
+    }),
   }),
-});
+);
 
-export const internalUserMutation = customMutation(rawInternalMutation, {
-  args: userIdArgs,
-  input: async (ctx, { userId }) => ({
-    ctx: writerFor(ctx, await requireUserById(ctx, userId)),
-    args: {},
-  }),
-});
+export const systemQuery = tracked(rawInternalQuery);
 
-export const systemQuery = rawInternalQuery;
+export const systemMutation = tracked(rawInternalMutation);
 
-export const systemMutation = rawInternalMutation;
-
-export const systemAction = rawInternalAction;
+export const systemAction = tracked(rawInternalAction);
