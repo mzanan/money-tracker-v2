@@ -1,10 +1,14 @@
+import nextEnv from "@next/env";
 import { defineConfig, devices } from "@playwright/test";
+
+nextEnv.loadEnvConfig(process.cwd());
 
 const port = 3021;
 const baseURL = `http://localhost:${port}`;
 
 export default defineConfig({
   testDir: "./e2e",
+  globalSetup: "./e2e/global.setup.ts",
   fullyParallel: true,
   retries: 0,
   reporter: "list",
