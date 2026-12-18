@@ -36,3 +36,21 @@ test("every page carries a nonce-based content security policy", async ({
     expect(csp).toMatch(new RegExp(`connect-src [^;]*${origin}`));
   }
 });
+
+test("the page colors follow the system color scheme", async ({ page }) => {
+  const colorsFor = async (colorScheme: "light" | "dark") => {
+    await page.emulateMedia({ colorScheme });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    return page.evaluate(() => ({
+      background: getComputedStyle(document.body).backgroundColor,
+      text: getComputedStyle(document.querySelector("h1")!).color,
+    }));
+  };
+
+  const light = await colorsFor("light");
+  const dark = await colorsFor("dark");
+
+  expect(dark.background).not.toBe(light.background);
+  expect(dark.text).not.toBe(light.text);
+});
