@@ -13,8 +13,7 @@
     "dev": "convex dev",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --config vitest.convex.config.ts --passWithNoTests",
-    "dev:local": "CONVEX_AGENT_MODE=anonymous convex dev --local-cloud-port 3250 --local-site-port 3251"
+    "test": "vitest run --config vitest.convex.config.ts --passWithNoTests"
   },
   "dependencies": {
     "convex": "catalog:",
