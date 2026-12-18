@@ -1,3 +1,4 @@
+import { convexOrigins } from "../src/lib/convex";
 import { SITE_NAME } from "../src/lib/site";
 import { expect, test } from "./fixtures";
 
@@ -30,4 +31,8 @@ test("every page carries a nonce-based content security policy", async ({
   expect(csp).toContain("base-uri 'self'");
   expect(csp).toContain("object-src 'none'");
   expect(csp).toContain("frame-ancestors 'none'");
+  expect(csp).toMatch(/img-src [^;]*data:/);
+  for (const origin of convexOrigins(process.env.NEXT_PUBLIC_CONVEX_URL!)) {
+    expect(csp).toMatch(new RegExp(`connect-src [^;]*${origin}`));
+  }
 });

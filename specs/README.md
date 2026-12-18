@@ -46,7 +46,7 @@ Versions it runs (verified 2026-12-17): `convex` ~1.51.1, `convex-helpers` ^0.1.
 - Web dev port: 3021 (`next dev -p 3021`).
 - Convex dev deployment: the personal cloud dev deployment `dev/matias` of project `money-tracker` (Sydney), selected in `packages/backend/.env.local`; it carries `CLERK_JWT_ISSUER_DOMAIN`. The anonymous local deployment (ports 3250 and 3251, since 3210 belongs to fit-coach) was dropped in spec 02: the CLI ignores anonymous mode once `.env.local` selects a cloud deployment, and a second deployment would need its own Clerk issuer. Bring it back only with its own env file when a spec needs throwaway data.
 - Secrets: Infisical project `personal`, folder `/money-tracker-v2`, envs `dev` and `prod`. Commit `.infisical.json` only. Server secrets are set on the Convex deployment (`npx convex env set`), Next.js public values in `.env.local`.
-- Test data: local Convex deployment only. Never import production data into a shared dev deployment.
+- Test data: never import production data into a dev deployment. The e2e suite signs in as the Clerk dev test user `e2e+clerk_test@example.com`, which owns one `users` row on `dev/matias`.
 
 ## Queue
 
