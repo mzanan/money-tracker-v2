@@ -12,3 +12,7 @@ next-env.d.ts
 .DS_Store
 .vercel
 .convex
+test-results
+playwright-report
+blob-report
+playwright/.cache
