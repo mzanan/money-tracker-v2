@@ -1,7 +1,9 @@
-import { makeFunctionReference } from "convex/server";
+import { defineTable, makeFunctionReference } from "convex/server";
+import { v } from "convex/values";
 import { describe, expect, it } from "vitest";
 import { api } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import { classifyTables } from "./model/rowRules";
 import { setup } from "./testing/harness.fixture";
 
 const path = "testing/probe.fixture";
@@ -38,6 +40,24 @@ const probe = {
     { probeId: Id<"probe"> },
     null
   >(`${path}:deleteUnchecked`),
+  reassign: makeFunctionReference<
+    "mutation",
+    { probeId: Id<"probe">; userId: Id<"users"> },
+    null
+  >(`${path}:reassign`),
+  replaceFor: makeFunctionReference<
+    "mutation",
+    { probeId: Id<"probe">; userId: Id<"users"> },
+    null
+  >(`${path}:replaceFor`),
+  patchOwnLabel: makeFunctionReference<
+    "mutation",
+    { probeId: Id<"probe">; label: string },
+    null
+  >(`${path}:patchOwnLabel`),
+  retoken: makeFunctionReference<"mutation", { tokenIdentifier: string }, null>(
+    `${path}:retoken`,
+  ),
   requireProbe: makeFunctionReference<
     "query",
     { probeId: Id<"probe"> },
@@ -114,6 +134,56 @@ describe("the wrapped ctx.db enforces row rules without help from the handler", 
     expect(row?.label).toBe("alice-secret");
   });
 
+  it("an owner cannot patch or replace their row into another user's account", async () => {
+    const { t, asAlice, aliceId, aliceProbeId, bobId } = await withProbe();
+    await expect(
+      asAlice.mutation(probe.reassign, {
+        probeId: aliceProbeId,
+        userId: bobId,
+      }),
+    ).rejects.toThrow(/write access not allowed/);
+    await expect(
+      asAlice.mutation(probe.replaceFor, {
+        probeId: aliceProbeId,
+        userId: bobId,
+      }),
+    ).rejects.toThrow(/write access not allowed/);
+    const row = await t.run((ctx) => ctx.db.get("probe", aliceProbeId));
+    expect(row).toMatchObject({ userId: aliceId, label: "alice-secret" });
+  });
+
+  it("an owner can still patch their own row, with or without the table name", async () => {
+    const { t, asAlice, aliceProbeId } = await withProbe();
+    await asAlice.mutation(probe.patchOwnLabel, {
+      probeId: aliceProbeId,
+      label: "renamed",
+    });
+    const row = await t.run((ctx) => ctx.db.get("probe", aliceProbeId));
+    expect(row?.label).toBe("renamed");
+  });
+
+  it("a user cannot rewrite their own users row", async () => {
+    const { t, asAlice, aliceId } = await withProbe();
+    await expect(
+      asAlice.mutation(probe.retoken, {
+        tokenIdentifier: "https://clerk.test|user_carol",
+      }),
+    ).rejects.toThrow(/write access not allowed/);
+    const alice = await t.run((ctx) => ctx.db.get("users", aliceId));
+    expect(alice?.tokenIdentifier).toBe("https://clerk.test|user_alice");
+  });
+
+  it("signIn rejects a token without an email", async () => {
+    const { t } = await withProbe();
+    const noEmail = t.withIdentity({
+      subject: "user_dave",
+      issuer: "https://clerk.test",
+    });
+    await expect(noEmail.mutation(api.users.signIn, {})).rejects.toThrow(
+      /no email/,
+    );
+  });
+
   it("rejects calls without a signed-in identity", async () => {
     const { t } = await withProbe();
     await expect(t.query(api.users.me, {})).rejects.toThrow(/Sign in required/);
@@ -145,5 +215,61 @@ describe("the wrapped ctx.db enforces row rules without help from the handler", 
       email: "alice@example.com",
       name: "Alice",
     });
+  });
+});
+
+describe("table classification fails closed", () => {
+  const users = defineTable({ name: v.string() });
+
+  it("classifies users as self and a userId table as owned", () => {
+    expect(
+      classifyTables(
+        {
+          users,
+          notes: defineTable({ userId: v.id("users"), body: v.string() }),
+        },
+        [],
+      ),
+    ).toEqual({ users: "self", notes: "owned" });
+  });
+
+  it("throws for a table with no userId that is not listed as shared", () => {
+    expect(() =>
+      classifyTables(
+        { users, splits: defineTable({ transactionId: v.string() }) },
+        [],
+      ),
+    ).toThrow(/splits has no userId/);
+  });
+
+  it("accepts a table with no userId only when listed as shared", () => {
+    expect(
+      classifyTables({ users, currencies: defineTable({ code: v.string() }) }, [
+        "currencies",
+      ]),
+    ).toEqual({ users: "self", currencies: "shared" });
+  });
+
+  it("throws when userId is not an id of users", () => {
+    expect(() =>
+      classifyTables({ users, notes: defineTable({ userId: v.string() }) }, []),
+    ).toThrow(/userId must be/);
+  });
+
+  it("throws for a union table that mixes owned and unowned members", () => {
+    expect(() =>
+      classifyTables(
+        {
+          users,
+          mixed: defineTable(
+            v.union(
+              v.object({ userId: v.id("users") }),
+              v.object({ code: v.string() }),
+            ),
+          ),
+        },
+        [],
+      ),
+    ).toThrow(/every member or none/);
   });
 });

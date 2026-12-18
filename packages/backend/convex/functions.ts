@@ -4,10 +4,6 @@ import {
   customMutation,
   customQuery,
 } from "convex-helpers/server/customFunctions";
-import {
-  wrapDatabaseReader,
-  wrapDatabaseWriter,
-} from "convex-helpers/server/rowLevelSecurity";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -21,7 +17,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { rowRules, rowRulesConfig } from "./model/rowRules";
+import { scopedReader, scopedWriter } from "./model/scopedDb";
 import {
   getCurrentUser,
   requireUserById,
@@ -31,14 +27,14 @@ import {
 function readerFor(ctx: QueryCtx, user: Doc<"users">) {
   return {
     user,
-    db: wrapDatabaseReader(ctx, ctx.db, rowRules(user), rowRulesConfig),
+    db: scopedReader(ctx, ctx.db, user),
   };
 }
 
 function writerFor(ctx: MutationCtx, user: Doc<"users">) {
   return {
     user,
-    db: wrapDatabaseWriter(ctx, ctx.db, rowRules(user), rowRulesConfig),
+    db: scopedWriter(ctx, ctx.db, user),
   };
 }
 

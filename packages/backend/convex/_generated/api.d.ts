@@ -11,6 +11,7 @@
 import type * as functions from "../functions.js";
 import type * as model_ownership from "../model/ownership.js";
 import type * as model_rowRules from "../model/rowRules.js";
+import type * as model_scopedDb from "../model/scopedDb.js";
 import type * as model_users from "../model/users.js";
 import type * as users from "../users.js";
 
@@ -24,6 +25,7 @@ declare const fullApi: ApiFromModules<{
   functions: typeof functions;
   "model/ownership": typeof model_ownership;
   "model/rowRules": typeof model_rowRules;
+  "model/scopedDb": typeof model_scopedDb;
   "model/users": typeof model_users;
   users: typeof users;
 }>;

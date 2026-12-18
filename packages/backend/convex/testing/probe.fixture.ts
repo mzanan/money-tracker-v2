@@ -43,3 +43,26 @@ export const requireProbe = userQuery({
   args: { probeId: v.id("probe") },
   handler: async (ctx, { probeId }) => requireOwned(ctx, "probe", probeId),
 });
+
+export const reassign = userMutation({
+  args: { probeId: v.id("probe"), userId: v.id("users") },
+  handler: async (ctx, { probeId, userId }) =>
+    ctx.db.patch("probe", probeId, { userId }),
+});
+
+export const replaceFor = userMutation({
+  args: { probeId: v.id("probe"), userId: v.id("users") },
+  handler: async (ctx, { probeId, userId }) =>
+    ctx.db.replace("probe", probeId, { userId, label: "planted" }),
+});
+
+export const patchOwnLabel = userMutation({
+  args: { probeId: v.id("probe"), label: v.string() },
+  handler: async (ctx, { probeId, label }) => ctx.db.patch(probeId, { label }),
+});
+
+export const retoken = userMutation({
+  args: { tokenIdentifier: v.string() },
+  handler: async (ctx, { tokenIdentifier }) =>
+    ctx.db.patch("users", ctx.user._id, { tokenIdentifier }),
+});

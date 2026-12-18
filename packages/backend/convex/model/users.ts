@@ -35,7 +35,8 @@ export async function upsertCurrentUser(
   ctx: MutationCtx,
 ): Promise<Doc<"users">> {
   const identity = await requireIdentity(ctx);
-  const email = identity.email ?? "";
+  const email = identity.email;
+  if (!email) throw new ConvexError("Sign-in token has no email");
   const name = identity.name ?? email;
   const existing = await findUserByToken(ctx, identity.tokenIdentifier);
   if (!existing) {

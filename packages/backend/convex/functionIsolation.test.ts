@@ -3,6 +3,7 @@ import type { IsolationCases } from "./testing/isolation.fixture";
 import { setup, snapshotOf } from "./testing/harness.fixture";
 
 interface RegisteredFunction {
+  exportArgs?: () => string;
   isPublic?: boolean;
   isQuery?: boolean;
   isMutation?: boolean;
@@ -10,18 +11,7 @@ interface RegisteredFunction {
 }
 
 const functionModules = import.meta.glob<Record<string, unknown>>(
-  [
-    "./**/*.ts",
-    "!./**/*.*.ts",
-    "!./_generated/**",
-    "!./model/**",
-    "!./testing/**",
-    "!./schema.ts",
-    "!./functions.ts",
-    "!./auth.config.ts",
-    "!./convex.config.ts",
-    "!./test.setup.ts",
-  ],
+  ["./**/*.{ts,js,mts,cts,mjs,cjs}", "!./**/*.*.*", "!./_generated/**"],
   { eager: true },
 );
 
@@ -35,14 +25,24 @@ function isPublicFunction(value: unknown): boolean {
   return Boolean(fn?.isPublic && (fn.isQuery || fn.isMutation || fn.isAction));
 }
 
-const publicFunctions = Object.entries(functionModules)
-  .flatMap(([path, exports]) => {
-    const moduleName = path.replace(/^\.\//, "").replace(/\.ts$/, "");
+const publicEntries = Object.entries(functionModules).flatMap(
+  ([path, exports]) => {
+    const moduleName = path.replace(/^\.\//, "").replace(/\.[^.]+$/, "");
     return Object.entries(exports)
       .filter(([, value]) => isPublicFunction(value))
-      .map(([name]) => `${moduleName}:${name}`);
-  })
-  .sort();
+      .map(([name, value]) => ({
+        name: `${moduleName}:${name}`,
+        fn: value as RegisteredFunction,
+      }));
+  },
+);
+
+const publicFunctions = publicEntries.map(({ name }) => name).sort();
+
+function takesUserId(fn: RegisteredFunction): boolean {
+  const args = fn.exportArgs?.() ?? "";
+  return /"userId"|"tableName":"users"/.test(args);
+}
 
 const cases: IsolationCases = Object.assign(
   {},
@@ -52,6 +52,13 @@ const cases: IsolationCases = Object.assign(
 describe("every public function keeps two users apart", () => {
   it("has one isolation case per public function and no stale case", () => {
     expect(Object.keys(cases).sort()).toEqual(publicFunctions);
+  });
+
+  it("no public function takes a user id argument", () => {
+    const offenders = publicEntries
+      .filter(({ fn }) => takesUserId(fn))
+      .map(({ name }) => name);
+    expect(offenders).toEqual([]);
   });
 
   it.each(Object.keys(cases).sort())("%s", async (name) => {

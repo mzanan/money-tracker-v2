@@ -98,7 +98,7 @@ const eslintConfig = defineConfig([
     },
   },
   {
-    files: ["packages/backend/convex/**/*.ts"],
+    files: ["packages/backend/convex/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
     ignores: [
       "packages/backend/convex/functions.ts",
       "packages/backend/convex/_generated/**",
@@ -109,14 +109,29 @@ const eslintConfig = defineConfig([
         {
           patterns: [
             {
-              group: ["**/_generated/server"],
+              group: ["**/_generated/server", "**/_generated/server.*"],
               importNames: [
                 "query",
                 "mutation",
                 "action",
+                "httpAction",
                 "internalQuery",
                 "internalMutation",
                 "internalAction",
+              ],
+              message:
+                "Use the builders in convex/functions.ts so the user is always resolved from ctx.auth.",
+            },
+            {
+              group: ["convex/server"],
+              importNames: [
+                "queryGeneric",
+                "mutationGeneric",
+                "actionGeneric",
+                "httpActionGeneric",
+                "internalQueryGeneric",
+                "internalMutationGeneric",
+                "internalActionGeneric",
               ],
               message:
                 "Use the builders in convex/functions.ts so the user is always resolved from ctx.auth.",
