@@ -21,5 +21,10 @@
     "noEmit": true
   },
   "include": ["./**/*"],
-  "exclude": ["./_generated"]
+  "exclude": [
+    "./_generated",
+    "./**/*.test.ts",
+    "./testing/**",
+    "./test.setup.ts"
+  ]
 }

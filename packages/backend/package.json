@@ -10,12 +10,14 @@
     "test": "vitest run --config vitest.convex.config.ts --passWithNoTests"
   },
   "dependencies": {
-    "convex": "catalog:"
+    "convex": "catalog:",
+    "convex-helpers": "^0.1.140"
   },
   "devDependencies": {
     "@edge-runtime/vm": "^5.0.0",
     "convex-test": "^0.0.76",
     "typescript": "catalog:",
+    "vite": "^8.4.4",
     "vitest": "^4.1.11"
   }
 }

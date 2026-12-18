@@ -1,0 +1,45 @@
+import { v } from "convex/values";
+import { internalUserQuery, userMutation, userQuery } from "../functions";
+import { requireOwned } from "../model/ownership";
+
+export const listUnfiltered = userQuery({
+  args: {},
+  handler: async (ctx) => ctx.db.query("probe").collect(),
+});
+
+export const listUsersUnfiltered = userQuery({
+  args: {},
+  handler: async (ctx) => ctx.db.query("users").collect(),
+});
+
+export const listUnfilteredInternal = internalUserQuery({
+  args: {},
+  handler: async (ctx) => ctx.db.query("probe").collect(),
+});
+
+export const getUnchecked = userQuery({
+  args: { probeId: v.id("probe") },
+  handler: async (ctx, { probeId }) => ctx.db.get("probe", probeId),
+});
+
+export const insertFor = userMutation({
+  args: { userId: v.id("users"), label: v.string() },
+  handler: async (ctx, { userId, label }) =>
+    ctx.db.insert("probe", { userId, label }),
+});
+
+export const patchUnchecked = userMutation({
+  args: { probeId: v.id("probe"), label: v.string() },
+  handler: async (ctx, { probeId, label }) =>
+    ctx.db.patch("probe", probeId, { label }),
+});
+
+export const deleteUnchecked = userMutation({
+  args: { probeId: v.id("probe") },
+  handler: async (ctx, { probeId }) => ctx.db.delete("probe", probeId),
+});
+
+export const requireProbe = userQuery({
+  args: { probeId: v.id("probe") },
+  handler: async (ctx, { probeId }) => requireOwned(ctx, "probe", probeId),
+});

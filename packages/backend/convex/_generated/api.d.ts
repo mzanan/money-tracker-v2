@@ -8,13 +8,25 @@
  * @module
  */
 
+import type * as functions from "../functions.js";
+import type * as model_ownership from "../model/ownership.js";
+import type * as model_rowRules from "../model/rowRules.js";
+import type * as model_users from "../model/users.js";
+import type * as users from "../users.js";
+
 import type {
   ApiFromModules,
   FilterApi,
   FunctionReference,
 } from "convex/server";
 
-declare const fullApi: ApiFromModules<{}>;
+declare const fullApi: ApiFromModules<{
+  functions: typeof functions;
+  "model/ownership": typeof model_ownership;
+  "model/rowRules": typeof model_rowRules;
+  "model/users": typeof model_users;
+  users: typeof users;
+}>;
 
 /**
  * A utility for referencing Convex functions in your app's public API.
