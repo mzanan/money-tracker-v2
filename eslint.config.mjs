@@ -97,6 +97,35 @@ const eslintConfig = defineConfig([
       ],
     },
   },
+  {
+    files: ["packages/backend/convex/**/*.ts"],
+    ignores: [
+      "packages/backend/convex/functions.ts",
+      "packages/backend/convex/_generated/**",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/_generated/server"],
+              importNames: [
+                "query",
+                "mutation",
+                "action",
+                "internalQuery",
+                "internalMutation",
+                "internalAction",
+              ],
+              message:
+                "Use the builders in convex/functions.ts so the user is always resolved from ctx.auth.",
+            },
+          ],
+        },
+      ],
+    },
+  },
   globalIgnores([
     "**/.next/**",
     "**/out/**",
