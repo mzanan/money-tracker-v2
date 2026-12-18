@@ -1,13 +1,12 @@
 import { clerkMiddleware } from "@clerk/nextjs/server";
 
-import { convexOrigins, convexUrl } from "@/lib/convex";
+import { cspDirectives } from "@/lib/contentSecurityPolicy";
+import { convexUrl } from "@/lib/convex";
 
 export default clerkMiddleware({
   contentSecurityPolicy: {
     strict: true,
-    directives: {
-      "connect-src": convexOrigins(convexUrl()),
-    },
+    directives: cspDirectives(convexUrl()),
   },
 });
 

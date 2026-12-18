@@ -5,6 +5,7 @@ export function convexUrl(): string {
 }
 
 export function convexOrigins(url: string): string[] {
-  const { host } = new URL(url);
-  return [`https://${host}`, `wss://${host}`];
+  const { origin, host, protocol } = new URL(url);
+  const socket = protocol === "https:" ? "wss:" : "ws:";
+  return [origin, `${socket}//${host}`];
 }
