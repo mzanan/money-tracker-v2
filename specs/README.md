@@ -39,7 +39,7 @@ Rebuild of Money Tracker on Convex, for a web client now and a React Native clie
 | Crons                                               | `convex/crons.ts`                                                                 |
 | Workspace files                                     | `../../pnpm-workspace.yaml`, `../../turbo.json`, `package.json` scripts           |
 
-Versions it runs (verified 2026-12-17): `convex` ~1.51.1, `convex-helpers` ^0.1.138, `@clerk/nextjs` ^7.12.0, `next` 16.5.0, `react` 19.2.4, `ai` 7.1.1, `@convex-dev/agent` 0.7.12-beta.0, pnpm 10.33.0, turbo ^2.11.10, Node 22. Start from these and take the latest patch of each; `next` must be the patched 16.5.x security release.
+Versions it runs (verified 2026-12-17): `convex` ~1.52.0 (upgraded 2026-12-18), `convex-helpers` ^0.1.138, `@clerk/nextjs` ^7.12.0, `next` 16.5.0, `react` 19.2.4, `ai` 7.1.1, `@convex-dev/agent` 0.7.12-beta.0, pnpm 10.33.0, turbo ^2.11.10, Node 22. Start from these and take the latest patch of each; `next` must be the patched 16.5.x security release.
 
 ## Local development
 
@@ -50,20 +50,20 @@ Versions it runs (verified 2026-12-17): `convex` ~1.51.1, `convex-helpers` ^0.1.
 
 ## Queue
 
-| #   | Spec                                     | Scope                                                                                    | Depends on | Status      |
-| --- | ---------------------------------------- | ---------------------------------------------------------------------------------------- | ---------- | ----------- |
-| 01  | `01-workspace.md`                        | Repo, pnpm workspace, Turborepo, lint, empty packages, CI checks                         | none       | written     |
-| 02  | `02-auth-isolation.md`                   | Convex project, Clerk, `users` table, function builders, ESLint ban, two-user suite      | 01         | written     |
-| 03  | `03-ledger-core.md`                      | Ledger schema, single write function, totals, revisions, incremental reconciler          | 02         | written     |
-| 04  | accounts, settings, reminders, locations | Schema and functions for the non-ledger tables                                           | 03         | not written |
-| 05  | screen queries                           | One query per screen (home, month, dashboard, account), built on the totals table        | 03, 04     | not written |
-| 06  | legacy import                            | Read-only reader on Neon, upserts by `legacyId`, balance parity per account and currency | 03, 04     | not written |
-| 07  | backups                                  | Daily encrypted `npx convex export` from GitHub Actions, restore rehearsal               | 02         | not written |
-| 08  | scheduled jobs                           | FX rates cron, Bybit sync per user, iCal feed as an HTTP action                          | 03, 04     | not written |
-| 09  | imports                                  | CSV and sheet import, screenshot extraction through file storage                         | 03         | not written |
-| 10  | web client                               | Port the screens to `apps/web` on `useQuery` hooks                                       | 05         | not written |
-| 11  | AI agent                                 | `@convex-dev/agent` chat with typed tools over the same model functions                  | 05         | not written |
-| 12  | cutover                                  | Final import, parity, DNS switch, Neon read-only                                         | all        | not written |
+| #   | Spec                                     | Scope                                                                                    | Depends on | Status           |
+| --- | ---------------------------------------- | ---------------------------------------------------------------------------------------- | ---------- | ---------------- |
+| 01  | `01-workspace.md`                        | Repo, pnpm workspace, Turborepo, lint, empty packages, CI checks                         | none       | done (`a6cd5ad`) |
+| 02  | `02-auth-isolation.md`                   | Convex project, Clerk, `users` table, function builders, ESLint ban, two-user suite      | 01         | done (`f724a41`) |
+| 03  | `03-ledger-core.md`                      | Ledger schema, single write function, totals, revisions, incremental reconciler          | 02         | written          |
+| 04  | accounts, settings, reminders, locations | Schema and functions for the non-ledger tables                                           | 03         | not written      |
+| 05  | screen queries                           | One query per screen (home, month, dashboard, account), built on the totals table        | 03, 04     | not written      |
+| 06  | legacy import                            | Read-only reader on Neon, upserts by `legacyId`, balance parity per account and currency | 03, 04     | not written      |
+| 07  | backups                                  | Daily encrypted `npx convex export` from GitHub Actions, restore rehearsal               | 02         | not written      |
+| 08  | scheduled jobs                           | FX rates cron, Bybit sync per user, iCal feed as an HTTP action                          | 03, 04     | not written      |
+| 09  | imports                                  | CSV and sheet import, screenshot extraction through file storage                         | 03         | not written      |
+| 10  | web client                               | Port the screens to `apps/web` on `useQuery` hooks                                       | 05         | not written      |
+| 11  | AI agent                                 | `@convex-dev/agent` chat with typed tools over the same model functions                  | 05         | not written      |
+| 12  | cutover                                  | Final import, parity, DNS switch, Neon read-only                                         | all        | not written      |
 
 Specs 04 to 12 are written one at a time, when the spec they depend on has merged, because each one builds on the shapes the previous one produced.
 

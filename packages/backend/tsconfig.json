@@ -1,10 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": [
-      "ES2022",
-      "DOM"
-    ],
+    "lib": ["ES2022", "DOM"],
     "module": "esnext",
     "moduleResolution": "bundler",
     "strict": true,
@@ -12,15 +9,8 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "allowSyntheticDefaultImports": true,
-    "types": [
-      "vite/client"
-    ]
+    "types": ["vite/client"]
   },
-  "include": [
-    "convex/**/*.ts",
-    "vitest.convex.config.ts"
-  ],
-  "exclude": [
-    "convex/_generated"
-  ]
+  "include": ["convex/**/*.ts", "vitest.convex.config.ts"],
+  "exclude": ["convex/_generated"]
 }

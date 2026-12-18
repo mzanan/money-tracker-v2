@@ -4,6 +4,8 @@ import { api } from "@money-tracker/backend/api";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { useEffect, useState } from "react";
 
+import { accountState } from "@/lib/accountState";
+
 export function useAccount() {
   const { isAuthenticated, isLoading } = useConvexAuth();
   const signIn = useMutation(api.users.signIn);
@@ -24,5 +26,5 @@ export function useAccount() {
   }, [isAuthenticated, signIn]);
 
   const me = useQuery(api.users.me, ready ? {} : "skip");
-  return { isLoading, isAuthenticated, failed, me };
+  return accountState({ isLoading, isAuthenticated, failed, me });
 }

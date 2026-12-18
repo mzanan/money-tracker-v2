@@ -18,6 +18,7 @@ test("a signed-out visitor opens the Google sign-in modal", async ({
   await expect(
     page.getByRole("button", { name: /Continue with Google/ }),
   ).toBeVisible();
+  await expect(page.getByText(`Sign in to ${SITE_NAME}`)).toBeVisible();
 });
 
 test("every page carries a nonce-based content security policy", async ({
