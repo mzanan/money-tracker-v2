@@ -61,11 +61,15 @@ const SYSTEM_ACCOUNT_NAMES: Record<string, string> = {
   [`equity|${LEDGER_KEYS.opening}`]: "Opening balance",
 };
 
+export function systemAccountName(ref: AccountRef): string | undefined {
+  return SYSTEM_ACCOUNT_NAMES[`${ref.kind}|${ref.key}`];
+}
+
 export function accountInstitution(ref: AccountRef): string | null {
   return ref.kind === "asset" ? ref.key : null;
 }
 
 export function accountName(ref: AccountRef, labels: AccountLabels): string {
   if (ref.kind === "asset") return resolveSourceLabel(ref.key, labels);
-  return SYSTEM_ACCOUNT_NAMES[`${ref.kind}|${ref.key}`] ?? ref.key;
+  return systemAccountName(ref) ?? ref.key;
 }

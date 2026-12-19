@@ -1,10 +1,13 @@
 import { validDay } from "@money-tracker/shared/ledger/posting";
 import type { Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
-import { minor } from "./amounts";
+import { aggregate } from "./amounts";
 type Db = QueryCtx["db"];
-export function transactionsIn(db: Db, userId: Id<"users">, month: string) {
+function checkMonth(month: string) {
   if (!validDay(month + "-01")) throw new Error("Invalid month");
+}
+export function transactionsIn(db: Db, userId: Id<"users">, month: string) {
+  checkMonth(month);
   return db.query("ledgerTransactions").withIndex("by_user_day", (q) =>
     q
       .eq("userId", userId)
@@ -13,11 +16,25 @@ export function transactionsIn(db: Db, userId: Id<"users">, month: string) {
   );
 }
 export function totalsIn(db: Db, userId: Id<"users">, month: string) {
+  checkMonth(month);
   return db
     .query("accountMonthTotals")
     .withIndex("by_user_month", (q) =>
       q.eq("userId", userId).eq("month", month),
     );
+}
+export async function accountBalance(
+  db: Db,
+  userId: Id<"users">,
+  accountId: Id<"ledgerAccounts">,
+) {
+  const rows = await db
+    .query("accountMonthTotals")
+    .withIndex("by_user_account_month", (q) =>
+      q.eq("userId", userId).eq("accountId", accountId),
+    )
+    .collect();
+  return aggregate(rows.reduce((sum, row) => sum + row.sum, BigInt(0)));
 }
 export async function readBalances(db: Db, userId: Id<"users">) {
   const accounts = await db
@@ -28,37 +45,55 @@ export async function readBalances(db: Db, userId: Id<"users">) {
     .collect();
   return Promise.all(
     accounts.map(async (account) => {
-      const rows = await db
-        .query("accountMonthTotals")
-        .withIndex("by_user_account_month", (q) =>
-          q.eq("userId", userId).eq("accountId", account._id),
-        )
-        .collect();
-      const balance = rows.reduce((sum, row) => sum + row.sum, BigInt(0));
-      minor(balance);
+      const balance = await accountBalance(db, userId, account._id);
       return { account, balance };
     }),
   );
 }
-export async function readMonth(db: Db, userId: Id<"users">, month: string) {
-  const transactions = await transactionsIn(db, userId, month).collect();
-  const totals = await totalsIn(db, userId, month).collect();
+export async function readMonth(
+  db: Db,
+  userId: Id<"users">,
+  month: string,
+  cursor: string | null = null,
+) {
+  checkMonth(month);
+  const page = await db
+    .query("ledgerEntries")
+    .withIndex("by_user_movement_month", (q) =>
+      q.eq("userId", userId).eq("movementMonth", month),
+    )
+    .paginate({ cursor, numItems: 8 });
   const movements = await Promise.all(
-    transactions.map(async (transaction) => ({
-      transaction,
-      entries: await db
+    page.page.map(async (first) => {
+      const transaction = await db.get(
+        "ledgerTransactions",
+        first.transactionId,
+      );
+      if (!transaction || transaction.userId !== userId)
+        throw new Error("Missing transaction");
+      const remaining = await db
         .query("ledgerEntries")
-        .withIndex("by_transaction", (q) =>
-          q.eq("transactionId", transaction._id),
+        .withIndex("by_transaction_remaining", (q) =>
+          q
+            .eq("transactionId", transaction._id)
+            .eq("movementMonth", null)
+            .gte("occurredOn", month + "-01")
+            .lte("occurredOn", month + "-31"),
         )
-        .collect(),
-      externalRefs: await db
+        .collect();
+      const externalRefs = await db
         .query("ledgerExternalIds")
         .withIndex("by_transaction", (q) =>
           q.eq("transactionId", transaction._id),
         )
-        .collect(),
-    })),
+        .collect();
+      return {
+        transaction,
+        occurredOn: first.occurredOn,
+        entries: [first, ...remaining],
+        externalRefs,
+      };
+    }),
   );
-  return { movements, totals };
+  return { movements, nextCursor: page.isDone ? null : page.continueCursor };
 }

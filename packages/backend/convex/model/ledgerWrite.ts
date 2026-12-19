@@ -1,7 +1,6 @@
-import { convexToJson } from "convex/values";
+import { convexToJson, getDocumentSize } from "convex/values";
 import {
-  accountName,
-  LEDGER_KEYS,
+  systemAccountName,
   type AccountRef,
 } from "@money-tracker/shared/ledger/accounts";
 import {
@@ -13,19 +12,13 @@ import { scaleResolver } from "@money-tracker/shared/ledger/scale";
 import { getCurrency } from "@money-tracker/shared/ledger/currencies";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { minor, stored } from "./amounts";
+import { accountBalance } from "./ledgerRead";
+import { aggregate, stored } from "./amounts";
+
+const MAX_REVISION_BYTES = 1024 * 1024 - 128;
 
 type Writer = Pick<MutationCtx, "db"> & { user: Doc<"users"> };
 type Transaction = Id<"ledgerTransactions">;
-const systemKeys: Record<AccountRef["kind"], string[]> = {
-  asset: [],
-  expense: [LEDGER_KEYS.uncategorized, LEDGER_KEYS.fees],
-  income: [LEDGER_KEYS.uncategorized],
-  bridge: [LEDGER_KEYS.fx],
-  pending: [LEDGER_KEYS.pendingOrigin],
-  transit: [LEDGER_KEYS.transit],
-  equity: [LEDGER_KEYS.opening],
-};
 async function resolve({ db, user }: Writer, ref: AccountRef) {
   const { currency, kind, key } = ref;
   const asset = getCurrency(currency).crypto
@@ -46,29 +39,36 @@ async function resolve({ db, user }: Writer, ref: AccountRef) {
     )
     .unique();
   if (found) return found._id;
-  if (!systemKeys[kind].includes(key))
-    throw new Error("Unknown account or currency");
+  const name = systemAccountName(ref);
+  if (!name) throw new Error("Unknown account or currency");
   return db.insert("ledgerAccounts", {
     ...ref,
     userId: user._id,
-    name: accountName(ref, {}),
+    name,
     createdAt: Date.now(),
   });
 }
 
-async function duplicate(
+async function validateDraft(
   { db, user }: Writer,
   draft: LedgerDraft,
   id?: Transaction,
 ) {
   const error = postingError(draft);
   if (error) throw new Error(error);
+  if (draft.recurringId !== null)
+    throw new Error("Recurring payments are not available");
   if (
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      draft.occurredAt,
+    ) ||
+    !validDay(draft.occurredAt.slice(0, 10)) ||
     !Number.isFinite(Date.parse(draft.occurredAt)) ||
     (draft.budgetMonth != null && !validDay(draft.budgetMonth + "-01"))
   )
     throw new Error("Invalid date");
   const seen = new Set<string>();
+  let unmatched = false;
   let existing: Transaction | undefined;
   for (const { origin, externalId } of draft.externalRefs) {
     const key = JSON.stringify([origin, externalId]);
@@ -84,7 +84,10 @@ async function duplicate(
           .eq("externalId", externalId),
       )
       .unique();
-    if (!match) continue;
+    if (!match) {
+      unmatched = true;
+      continue;
+    }
     if (
       (id && match.transactionId !== id) ||
       (existing && existing !== match.transactionId)
@@ -92,28 +95,53 @@ async function duplicate(
       throw new Error("Conflicting external references");
     existing = match.transactionId;
   }
+  if (existing && unmatched && !id)
+    throw new Error("Partial external reference match");
   return existing;
 }
 type Entry = Pick<
   Doc<"ledgerEntries">,
   "occurredOn" | "accountId" | "currency" | "amount"
 >;
-async function adjust({ db, user }: Writer, entry: Entry, direction: 1 | -1) {
-  const { accountId, currency } = entry,
-    userId = user._id,
-    month = entry.occurredOn.slice(0, 7);
+type Delta = Pick<Entry, "accountId" | "currency"> & {
+  month: string;
+  sum: bigint;
+  count: number;
+};
+function accumulate(
+  deltas: Map<string, Delta>,
+  entry: Entry,
+  direction: 1 | -1,
+) {
+  const { accountId, currency } = entry;
+  const month = entry.occurredOn.slice(0, 7);
+  const key = accountId + "|" + month;
+  const delta = deltas.get(key) ?? {
+    accountId,
+    currency,
+    month,
+    sum: BigInt(0),
+    count: 0,
+  };
+  delta.sum += direction === 1 ? entry.amount : -entry.amount;
+  delta.count += direction;
+  deltas.set(key, delta);
+}
+async function adjust({ db, user }: Writer, delta: Delta) {
+  const { accountId, currency, month } = delta;
+  const userId = user._id;
   const row = await db
     .query("accountMonthTotals")
     .withIndex("by_user_account_month", (q) =>
       q.eq("userId", userId).eq("accountId", accountId).eq("month", month),
     )
     .unique();
-  const sum =
-    (row?.sum ?? BigInt(0)) + (direction === 1 ? entry.amount : -entry.amount);
-  minor(sum);
-  const count = (row?.count ?? 0) + direction;
+  const sum = (row?.sum ?? BigInt(0)) + delta.sum;
+  aggregate(sum);
+  const count = (row?.count ?? 0) + delta.count;
   if (count < 0 || (!count && sum !== BigInt(0)))
     throw new Error("Inconsistent monthly total");
+  if (!row && !count) return;
   if (!row)
     await db.insert("accountMonthTotals", {
       userId,
@@ -125,6 +153,18 @@ async function adjust({ db, user }: Writer, entry: Entry, direction: 1 | -1) {
     });
   else if (!count) await db.delete("accountMonthTotals", row._id);
   else await db.patch("accountMonthTotals", row._id, { sum, count });
+}
+async function applyDeltas(ctx: Writer, deltas: Map<string, Delta>) {
+  const accounts = new Set<Id<"ledgerAccounts">>();
+  for (const delta of deltas.values()) {
+    await adjust(ctx, delta);
+    if (delta.sum !== BigInt(0)) accounts.add(delta.accountId);
+  }
+  for (const accountId of accounts) {
+    const account = await ctx.db.get("ledgerAccounts", accountId);
+    if (account?.kind === "asset")
+      await accountBalance(ctx.db, ctx.user._id, accountId);
+  }
 }
 async function mark({ db, user }: Writer, days: string[]) {
   for (const month of new Set(days.map((day) => day.slice(0, 7)))) {
@@ -146,6 +186,7 @@ async function mark({ db, user }: Writer, days: string[]) {
 async function write(
   ctx: Writer,
   { lines, externalRefs, ...header }: LedgerDraft,
+  deltas: Map<string, Delta>,
   id?: Transaction,
 ) {
   const db = ctx.db,
@@ -162,10 +203,20 @@ async function write(
       ...header,
       transitDestination: header.transitDestination ?? null,
     });
-  for (const { account, amount, ...rest } of lines) {
+  const firstByMonth = new Map<string, number>();
+  for (const [index, line] of lines.entries()) {
+    const month = line.occurredOn.slice(0, 7);
+    const first = firstByMonth.get(month);
+    if (first === undefined || line.occurredOn < lines[first].occurredOn)
+      firstByMonth.set(month, index);
+  }
+  for (const [index, line] of lines.entries()) {
+    const month = line.occurredOn.slice(0, 7);
+    const { account, amount, ...rest } = line;
     const accountId = await resolve(ctx, account);
     const entry = {
       ...rest,
+      movementMonth: firstByMonth.get(month) === index ? month : null,
       userId,
       transactionId,
       accountId,
@@ -173,14 +224,18 @@ async function write(
       amount: stored(amount),
     };
     await db.insert("ledgerEntries", entry);
-    await adjust(ctx, entry, 1);
+    accumulate(deltas, entry, 1);
   }
   for (const ref of externalRefs)
     await db.insert("ledgerExternalIds", { userId, transactionId, ...ref });
+  const { revision } = await revisionOf(ctx, transactionId);
+  if (getDocumentSize(revision) > MAX_REVISION_BYTES)
+    throw new Error("Movement is too large to archive");
+  await applyDeltas(ctx, deltas);
   await mark(ctx, [header.occurredOn, ...lines.map((l) => l.occurredOn)]);
   return transactionId;
 }
-async function archive(ctx: Writer, transactionId: Transaction) {
+async function revisionOf(ctx: Writer, transactionId: Transaction) {
   const db = ctx.db,
     userId = ctx.user._id;
   const transaction = await db.get("ledgerTransactions", transactionId);
@@ -195,14 +250,24 @@ async function archive(ctx: Writer, transactionId: Transaction) {
     .withIndex("by_transaction", (q) => q.eq("transactionId", transactionId))
     .collect();
   const snapshot = JSON.stringify(convexToJson({ transaction, entries, refs }));
-  await db.insert("ledgerRevisions", {
+  const revision = {
     transactionId,
     userId,
     snapshot,
     createdAt: Date.now(),
-  });
+  };
+  return { revision, transaction, entries, refs };
+}
+async function archive(ctx: Writer, transactionId: Transaction) {
+  const { db } = ctx;
+  const { revision, transaction, entries, refs } = await revisionOf(
+    ctx,
+    transactionId,
+  );
+  await db.insert("ledgerRevisions", revision);
+  const deltas = new Map<string, Delta>();
   for (const entry of entries) {
-    await adjust(ctx, entry, -1);
+    accumulate(deltas, entry, -1);
     await db.delete("ledgerEntries", entry._id);
   }
   for (const ref of refs) await db.delete("ledgerExternalIds", ref._id);
@@ -210,20 +275,22 @@ async function archive(ctx: Writer, transactionId: Transaction) {
     transaction.occurredOn,
     ...entries.map((e) => e.occurredOn),
   ]);
+  return deltas;
 }
 export async function postTransaction(ctx: Writer, draft: LedgerDraft) {
-  return (await duplicate(ctx, draft)) ?? write(ctx, draft);
+  return (await validateDraft(ctx, draft)) ?? write(ctx, draft, new Map());
 }
 export async function replaceTransaction(
   ctx: Writer,
   id: Transaction,
   draft: LedgerDraft,
 ) {
-  await duplicate(ctx, draft, id);
-  await archive(ctx, id);
-  return write(ctx, draft, id);
+  await validateDraft(ctx, draft, id);
+  const deltas = await archive(ctx, id);
+  return write(ctx, draft, deltas, id);
 }
 export async function deleteTransaction(ctx: Writer, id: Transaction) {
-  await archive(ctx, id);
+  const deltas = await archive(ctx, id);
+  await applyDeltas(ctx, deltas);
   await ctx.db.delete("ledgerTransactions", id);
 }

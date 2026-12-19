@@ -16,3 +16,9 @@ export function decode(data: Infer<typeof draft>): LedgerDraft {
     lines: data.lines.map((line) => ({ ...line, amount: minor(line.amount) })),
   };
 }
+
+export function aggregate(value: bigint) {
+  if (BigInt.asIntN(64, value) !== value)
+    throw new Error("Total exceeds int64");
+  return value;
+}

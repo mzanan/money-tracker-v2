@@ -103,7 +103,9 @@ export const CURRENCY_MAP: Record<string, CurrencyMeta> = Object.fromEntries(
 );
 
 export function getCurrency(code: string): CurrencyMeta {
-  return CURRENCY_MAP[code] ?? { code, name: code, symbol: code, scale: 2 };
+  return isSupportedCurrency(code)
+    ? CURRENCY_MAP[code]!
+    : { code, name: code, symbol: code, scale: 2 };
 }
 
 export function currencyScaleOrDefault(code: string): number {
@@ -117,12 +119,13 @@ export function currencyDisplayDecimals(code: string): number {
 
 export function storageScale(code: string): number {
   const meta = CURRENCY_MAP[code];
-  if (!meta) throw new Error(`No storage scale for currency ${code}`);
+  if (!isSupportedCurrency(code) || !meta || !Number.isInteger(meta.scale))
+    throw new Error(`No storage scale for currency ${code}`);
   return meta.scale;
 }
 
 export function isSupportedCurrency(code: string): boolean {
-  return code in CURRENCY_MAP;
+  return Object.hasOwn(CURRENCY_MAP, code);
 }
 
 export const DEFAULT_BASE_CURRENCY = "USD";

@@ -94,10 +94,10 @@ it("deduplicates imports, revises and removes across accounts and months", async
   });
   expect(await h.asBob.query(api.ledger.month, { month: "2026-01" })).toEqual({
     movements: [],
-    totals: [],
+    nextCursor: null,
   });
   expect(
-    (await h.asBob.query(api.ledger.month, { month: "2026-02" })).totals,
+    await h.asBob.query(api.ledger.monthTotals, { month: "2026-02" }),
   ).toHaveLength(2);
   await h.asBob.mutation(api.ledger.remove, { id });
   await h.t.run(async (ctx) => {
@@ -172,4 +172,126 @@ it("rolls back failed replacements and scopes external references to the owner",
   expect(
     await h.t.run((ctx) => ctx.db.query("ledgerRevisions").collect()),
   ).toEqual([]);
+});
+
+function pair(amount: bigint, date = day) {
+  const draft = expense("wise", date);
+  draft.lines[0].amount = -amount;
+  draft.lines[1].amount = amount;
+  return draft;
+}
+const max = BigInt(Number.MAX_SAFE_INTEGER);
+it("returns exact balances beyond safe Number precision across months", async () => {
+  const h = await setup();
+  await seed(h);
+  for (const draft of [pair(max), pair(2n, "2026-02-01")])
+    await h.asBob.mutation(api.ledger.post, { draft });
+  expect((await h.asBob.query(api.ledger.balances, {}))[0].balance).toBe(
+    -max - 2n,
+  );
+});
+it("nets all reversals and additions before checking the final total", async () => {
+  const h = await setup();
+  await seed(h);
+  const draft = pair(-1n);
+  draft.lines.push(...pair(1n).lines);
+  const id = await h.asBob.mutation(api.ledger.post, { draft });
+  await h.asBob.mutation(api.ledger.post, { draft: pair(max) });
+  await h.asBob.mutation(api.ledger.replace, { id, draft });
+  await h.asBob.mutation(api.ledger.remove, { id });
+  expect((await h.asBob.query(api.ledger.balances, {}))[0].balance).toBe(-max);
+});
+it("rejects partial replays regardless of reference order", async () => {
+  const h = await setup();
+  await seed(h);
+  const post = (...ids: string[]) =>
+    h.asBob.mutation(api.ledger.post, {
+      draft: {
+        ...expense(),
+        externalRefs: ids.map((externalId) => ({ origin: "bank", externalId })),
+      },
+    });
+  const id = await post("a");
+  await expect(post("a", "b")).rejects.toThrow(/partial/i);
+  await expect(post("b", "a")).rejects.toThrow(/partial/i);
+  expect(await post("a")).toBe(id);
+  expect((await h.asBob.query(api.ledger.balances, {}))[0].balance).toBe(-100n);
+});
+it.each([
+  ["timestamp", { occurredAt: "2026-02-30T10:00:00Z" }],
+  ["reminder", { recurringId: "missing" }],
+  ["oversized revision", { note: '"'.repeat(550000) }],
+] as const)(
+  "rejects an invalid %s on post and replace without affecting prior state",
+  async (_, fields) => {
+    const h = await setup();
+    await seed(h);
+    const draft = { ...expense(), ...fields };
+    await expect(
+      h.asBob.mutation(api.ledger.post, { draft }),
+    ).rejects.toThrow();
+    const id = await h.asBob.mutation(api.ledger.post, { draft: expense() });
+    await expect(
+      h.asBob.mutation(api.ledger.replace, { id, draft }),
+    ).rejects.toThrow();
+    expect(
+      await h.t.run((ctx) => ctx.db.query("ledgerRevisions").collect()),
+    ).toEqual([]);
+    await h.asBob.mutation(api.ledger.remove, { id });
+    expect(
+      await h.t.run((ctx) => ctx.db.query("ledgerTransactions").collect()),
+    ).toEqual([]);
+  },
+);
+it("rejects inherited currency names even on system accounts", async () => {
+  const h = await setup();
+  const draft = expense();
+  draft.lines.forEach(
+    (line, i) =>
+      (line.account = {
+        kind: i ? "income" : "expense",
+        key: "uncategorized",
+        currency: "constructor",
+      }),
+  );
+  await expect(h.asBob.mutation(api.ledger.post, { draft })).rejects.toThrow(
+    /scale/,
+  );
+});
+
+it("rolls back a write that exceeds the combined signed 64-bit balance", async () => {
+  const h = await setup();
+  const accountId = await seed(h);
+  const limit = (1n << 63n) - 1n;
+  await h.t.run((ctx) =>
+    ctx.db.insert("accountMonthTotals", {
+      accountId,
+      userId: h.bobId,
+      currency: "USD",
+      month: "2025-12",
+      sum: limit,
+      count: 1025,
+    }),
+  );
+  await expect(
+    h.asBob.mutation(api.ledger.post, { draft: pair(-1n) }),
+  ).rejects.toThrow("Total exceeds int64");
+  expect((await h.asBob.query(api.ledger.balances, {}))[0].balance).toBe(limit);
+  expect(
+    await h.t.run((ctx) => ctx.db.query("ledgerTransactions").collect()),
+  ).toEqual([]);
+});
+it("creates only named system accounts from the shared catalog", async () => {
+  const h = await setup();
+  await seed(h);
+  const draft = expense();
+  draft.lines[1].account.key = "missing";
+  await expect(h.asBob.mutation(api.ledger.post, { draft })).rejects.toThrow(
+    "Unknown account",
+  );
+  await h.asBob.mutation(api.ledger.post, { draft: expense() });
+  const accounts = await h.t.run((ctx) =>
+    ctx.db.query("ledgerAccounts").collect(),
+  );
+  expect(accounts.map((row) => row.name)).toEqual(["wise", "Uncategorized"]);
 });

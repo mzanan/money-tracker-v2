@@ -20,7 +20,13 @@ export const isolationCases: IsolationCases = {
     await foreign(h);
     expect(
       await h.asAlice.query(api.ledger.month, { month: "2026-01" }),
-    ).toEqual({ movements: [], totals: [] });
+    ).toEqual({ movements: [], nextCursor: null });
+  },
+  "ledger:monthTotals": async (h) => {
+    await foreign(h);
+    expect(
+      await h.asAlice.query(api.ledger.monthTotals, { month: "2026-01" }),
+    ).toEqual([]);
   },
   "ledger:replace": async (h) => {
     const id = await foreign(h);

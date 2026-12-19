@@ -62,9 +62,16 @@ export const ledgerTables = {
     transactionId,
     accountId,
     currency: text,
+    movementMonth: nullable,
     ...line,
   })
     .index("by_transaction", ["transactionId"])
+    .index("by_transaction_remaining", [
+      "transactionId",
+      "movementMonth",
+      "occurredOn",
+    ])
+    .index("by_user_movement_month", ["userId", "movementMonth", "occurredOn"])
     .index("by_user_account_day", ["userId", "accountId", "occurredOn"])
     .index("by_user_day", ["userId", "occurredOn"]),
   ledgerExternalIds: defineTable({ userId, ...external, transactionId })
@@ -96,7 +103,16 @@ export const ledgerTables = {
     detail: text,
     foundAt: v.number(),
     resolvedAt: v.optional(v.number()),
-  }).index("by_user", ["userId"]),
+    lastSeen: v.optional(v.number()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_open_issue", [
+      "userId",
+      "month",
+      "resolvedAt",
+      "check",
+      "detail",
+    ]),
   cryptoAssets: defineTable({ code: text, name: text, scale }).index(
     "by_code",
     ["code"],

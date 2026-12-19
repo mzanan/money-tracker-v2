@@ -7,7 +7,7 @@ import {
   postTransaction,
   replaceTransaction,
 } from "./model/ledgerWrite";
-import { readBalances, readMonth } from "./model/ledgerRead";
+import { readBalances, readMonth, totalsIn } from "./model/ledgerRead";
 const id = v.id("ledgerTransactions");
 export const post = userMutation({
   args: { draft },
@@ -22,8 +22,16 @@ export const remove = userMutation({
   handler: (ctx, args) => deleteTransaction(ctx, args.id),
 });
 export const month = userQuery({
+  args: {
+    month: v.string(),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: (ctx, args) =>
+    readMonth(ctx.db, ctx.user._id, args.month, args.cursor),
+});
+export const monthTotals = userQuery({
   args: { month: v.string() },
-  handler: (ctx, args) => readMonth(ctx.db, ctx.user._id, args.month),
+  handler: (ctx, args) => totalsIn(ctx.db, ctx.user._id, args.month).collect(),
 });
 export const balances = userQuery({
   args: {},

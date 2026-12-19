@@ -21,7 +21,11 @@ export const bob = {
 type ModuleLoaders = Record<string, () => Promise<unknown>>;
 
 export async function setup(extraModules: ModuleLoaders = {}) {
-  const t = convexTest(schema, { ...modules, ...extraModules });
+  const t = convexTest({
+    schema,
+    modules: { ...modules, ...extraModules },
+    transactionLimits: true,
+  });
   const asAlice = t.withIdentity(alice);
   const asBob = t.withIdentity(bob);
   const aliceId = (await asAlice.mutation(api.users.signIn, {}))._id;

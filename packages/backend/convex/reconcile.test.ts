@@ -84,3 +84,31 @@ it("keeps existing totals when a reference is broken and stops stale repairs", a
     ),
   ).toContain("reference");
 });
+
+it("keeps one finding per imbalance and resolves it on recovery", async () => {
+  vi.useFakeTimers();
+  const h = await setup();
+  await seed(h);
+  await h.asBob.mutation(api.ledger.post, { draft: expense() });
+  const entry = await h.t.run((ctx) => ctx.db.query("ledgerEntries").first());
+  if (!entry) throw new Error("Missing entry");
+  async function run() {
+    await h.t.mutation(internal.model.reconcile.incremental, {});
+    await h.t.finishAllScheduledFunctions(vi.runAllTimers);
+  }
+  const findings = async () =>
+    (
+      await h.t.run((ctx) => ctx.db.query("reconcileFindings").collect())
+    ).filter((row) => row.check === "balance");
+  await h.t.run((ctx) =>
+    ctx.db.patch("ledgerEntries", entry._id, { amount: 51n }),
+  );
+  for (let i = 0; i < 3; i++) await run();
+  expect(await findings()).toHaveLength(1);
+  expect((await findings())[0].resolvedAt).toBeUndefined();
+  await h.t.run((ctx) =>
+    ctx.db.patch("ledgerEntries", entry._id, { amount: entry.amount }),
+  );
+  await run();
+  expect((await findings())[0].resolvedAt).toBeDefined();
+});

@@ -4,12 +4,12 @@ import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { systemMutation } from "../functions";
 import { transactionsIn, totalsIn } from "./ledgerRead";
-import { minor } from "./amounts";
+import { aggregate } from "./amounts";
 
 const total = v.object({
   accountId: v.id("ledgerAccounts"),
   currency: v.string(),
-  sum: v.int64(),
+  sum: v.string(),
   count: v.number(),
 });
 const progress = v.object({
@@ -17,6 +17,7 @@ const progress = v.object({
     v.literal("transactions"),
     v.literal("entries"),
     v.literal("totals"),
+    v.literal("resolve"),
   ),
   cursor: v.union(v.string(), v.null()),
   sums: v.array(total),
@@ -40,12 +41,32 @@ async function checkPage(
 ): Promise<void> {
   const { db } = ctx;
   const { userId, month } = mark;
-  const sums = new Map(state.sums.map((row) => [row.accountId, row]));
+  const sums = new Map(
+    state.sums.map((row) => [row.accountId, { ...row, sum: BigInt(row.sum) }]),
+  );
   const invalidAccounts = new Set(state.invalidAccounts);
   let dirty = state.dirty;
   async function report(check: string, detail: string) {
     dirty = true;
+    const open = await db
+      .query("reconcileFindings")
+      .withIndex("by_open_issue", (q) =>
+        q
+          .eq("userId", userId)
+          .eq("month", month)
+          .eq("resolvedAt", undefined)
+          .eq("check", check)
+          .eq("detail", detail),
+      )
+      .first();
+    if (open) {
+      await db.patch("reconcileFindings", open._id, {
+        lastSeen: mark.markedAt,
+      });
+      return;
+    }
     await db.insert("reconcileFindings", {
+      lastSeen: mark.markedAt,
       userId,
       month,
       check,
@@ -60,7 +81,10 @@ async function checkPage(
       state: {
         phase,
         cursor,
-        sums: [...sums.values()],
+        sums: [...sums.values()].map((row) => ({
+          ...row,
+          sum: String(row.sum),
+        })),
         dirty,
         invalidAccounts: [...invalidAccounts],
       },
@@ -135,6 +159,27 @@ async function checkPage(
       ? next("totals", null)
       : next("entries", page.continueCursor);
   }
+  if (state.phase === "resolve") {
+    const page = await db
+      .query("reconcileFindings")
+      .withIndex("by_open_issue", (q) =>
+        q.eq("userId", userId).eq("month", month).eq("resolvedAt", undefined),
+      )
+      .paginate(options);
+    for (const row of page.page) {
+      if (row.lastSeen !== mark.markedAt)
+        await db.patch("reconcileFindings", row._id, {
+          resolvedAt: Date.now(),
+        });
+    }
+    if (!page.isDone) return next("resolve", page.continueCursor);
+    if (dirty)
+      await db.patch("reconcileMarks", mark._id, {
+        markedAt: Math.max(Date.now(), mark.markedAt + 1),
+      });
+    else await db.delete("reconcileMarks", mark._id);
+    return;
+  }
   const page = await totalsIn(db, userId, month).paginate(options);
   for (const row of page.page) {
     if (invalidAccounts.has(row.accountId)) continue;
@@ -148,21 +193,18 @@ async function checkPage(
       continue;
     await report("total", row._id);
     if (expected) {
-      minor(expected.sum);
+      aggregate(expected.sum);
       await db.patch("accountMonthTotals", row._id, expected);
     } else await db.delete("accountMonthTotals", row._id);
   }
   if (!page.isDone) return next("totals", page.continueCursor);
   for (const expected of sums.values()) {
-    minor(expected.sum);
+    aggregate(expected.sum);
     await report("total", expected.accountId);
     await db.insert("accountMonthTotals", { userId, month, ...expected });
   }
-  if (dirty)
-    await db.patch("reconcileMarks", mark._id, {
-      markedAt: Math.max(Date.now(), mark.markedAt + 1),
-    });
-  else await db.delete("reconcileMarks", mark._id);
+  sums.clear();
+  return next("resolve", null);
 }
 export const resume = systemMutation({
   args: { id: v.id("reconcileMarks"), markedAt: v.number(), state: progress },
