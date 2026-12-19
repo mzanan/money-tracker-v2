@@ -17,7 +17,8 @@
   },
   "dependencies": {
     "convex": "catalog:",
-    "convex-helpers": "^0.1.140"
+    "convex-helpers": "^0.1.140",
+    "@money-tracker/shared": "workspace:*"
   },
   "devDependencies": {
     "@edge-runtime/vm": "^5.0.0",

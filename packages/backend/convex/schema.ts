@@ -1,7 +1,9 @@
+import { ledgerTables } from "./ledgerSchema";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 export default defineSchema({
+  ...ledgerTables,
   users: defineTable({
     tokenIdentifier: v.string(),
     clerkId: v.string(),

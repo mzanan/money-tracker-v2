@@ -8,8 +8,15 @@
  * @module
  */
 
+import type * as crons from "../crons.js";
 import type * as functions from "../functions.js";
+import type * as ledger from "../ledger.js";
+import type * as ledgerSchema from "../ledgerSchema.js";
+import type * as model_amounts from "../model/amounts.js";
+import type * as model_ledgerRead from "../model/ledgerRead.js";
+import type * as model_ledgerWrite from "../model/ledgerWrite.js";
 import type * as model_ownership from "../model/ownership.js";
+import type * as model_reconcile from "../model/reconcile.js";
 import type * as model_rowRules from "../model/rowRules.js";
 import type * as model_scopedDb from "../model/scopedDb.js";
 import type * as model_users from "../model/users.js";
@@ -22,8 +29,15 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  crons: typeof crons;
   functions: typeof functions;
+  ledger: typeof ledger;
+  ledgerSchema: typeof ledgerSchema;
+  "model/amounts": typeof model_amounts;
+  "model/ledgerRead": typeof model_ledgerRead;
+  "model/ledgerWrite": typeof model_ledgerWrite;
   "model/ownership": typeof model_ownership;
+  "model/reconcile": typeof model_reconcile;
   "model/rowRules": typeof model_rowRules;
   "model/scopedDb": typeof model_scopedDb;
   "model/users": typeof model_users;

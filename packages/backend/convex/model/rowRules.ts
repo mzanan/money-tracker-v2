@@ -8,7 +8,7 @@ type TableAccess = "self" | "owned" | "shared";
 type OwnerField = "owner" | "none";
 
 const SELF_TABLE = "users";
-export const SHARED_TABLES: readonly string[] = [];
+export const SHARED_TABLES: readonly string[] = ["cryptoAssets"];
 
 function ownerFieldOf(validator: GenericValidator): OwnerField {
   if (validator.kind === "union") {
