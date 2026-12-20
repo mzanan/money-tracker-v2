@@ -1,4 +1,4 @@
-import { isSyncedSource } from "./sources";
+import { hasSyncedRef } from "./edits";
 import { EXTERNAL_ID_PREFIX } from "./externalIds";
 import { principalAssetLines, simpleFlow } from "./movements";
 import type { CandidateMatch } from "./constants";
@@ -40,6 +40,6 @@ export function candidateMatchOf(candidate: FlowCandidate): CandidateMatch {
     currency: candidate.currency,
     kind: candidate.kind,
     note: candidate.note,
-    synced: isSyncedSource(candidate.source),
+    synced: hasSyncedRef(candidate),
   };
 }

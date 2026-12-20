@@ -73,6 +73,8 @@ export const isolationCases: IsolationCases = {
       h.asAlice.mutation(api.ledger.confirmTransfer, {
         sentEntryId: sent.id,
         receivedEntryId: received.id,
+        sentVersion: 1,
+        receivedVersion: 1,
       }),
     ).rejects.toThrow("Not found");
   },
@@ -101,6 +103,13 @@ export const isolationCases: IsolationCases = {
   },
   "ledger:replace": async (h) => {
     const { id, operation } = await foreign(h);
+    await expect(
+      h.asAlice.mutation(api.ledger.replace, {
+        id,
+        expectedVersion: 1,
+        operation: { kind: "details", note: "Private" },
+      }),
+    ).rejects.toThrow("Unknown transaction");
     await expect(
       h.asAlice.mutation(api.ledger.replace, {
         id,

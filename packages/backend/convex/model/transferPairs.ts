@@ -10,6 +10,7 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { readDraft } from "./ledgerRead";
 import { mergeTransactions } from "./ledgerWrite";
 import { requireOwned } from "./ownership";
+import { checkVersion } from "./versions";
 import { stored } from "./amounts";
 
 type Owner = { user: Doc<"users"> };
@@ -22,6 +23,7 @@ function candidate(row: RecordDraft) {
       info: {
         id: row.id,
         entryId: row.entryId,
+        version: row.expectedVersion,
         accountId: flow.source,
         occurredOn: flow.occurredOn,
         note: row.draft.note,
@@ -76,6 +78,8 @@ export async function confirmTransfer(
   ctx: MutationCtx & Owner,
   args: {
     sentEntryId: Id<"ledgerEntries">;
+    sentVersion: number;
+    receivedVersion: number;
     receivedEntryId: Id<"ledgerEntries">;
     rates?: FxRates;
   },
@@ -90,6 +94,8 @@ export async function confirmTransfer(
     current(args.sentEntryId),
     current(args.receivedEntryId),
   ]);
+  checkVersion(sent.expectedVersion, args.sentVersion);
+  checkVersion(received.expectedVersion, args.receivedVersion);
   const draft = pairedTransfer(sent.draft, received.draft, args.rates ?? null);
   return mergeTransactions(ctx, sent, received, draft);
 }

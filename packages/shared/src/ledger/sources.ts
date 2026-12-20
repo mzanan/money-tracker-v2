@@ -99,18 +99,6 @@ export const SYNC_STATUS_LABELS: Record<SyncStatus, string> = {
   synced: "Synced",
 };
 
-export type SyncStatusTone = "secondary" | "outline" | "destructive";
-
-export const SYNC_STATUS_TONES: Record<
-  SyncStatus,
-  { variant: SyncStatusTone; className?: string }
-> = {
-  "not-connected": { variant: "outline" },
-  paused: { variant: "outline" },
-  failed: { variant: "destructive" },
-  synced: { variant: "secondary", className: "text-income" },
-};
-
 export function kindOfSource(source: string): SourceKind {
   if (source === "manual") return "manual";
   if (API_SOURCES.has(source)) return "api";

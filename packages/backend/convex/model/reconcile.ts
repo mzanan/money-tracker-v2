@@ -3,7 +3,7 @@ import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { systemMutation } from "../functions";
-import { transactionsIn, totalsIn } from "./ledgerRead";
+import { firstByMonth, transactionsIn, totalsIn } from "./ledgerRead";
 import { aggregate } from "./amounts";
 
 const total = v.object({
@@ -33,6 +33,19 @@ const start: Progress = {
   dirty: false,
   invalidAccounts: [],
 };
+
+function validMarkers(rows: Doc<"ledgerEntries">[]) {
+  const expected = firstByMonth(rows);
+  for (const row of rows) {
+    const month = row.movementMonth;
+    if (month === null) continue;
+    const index = expected.get(month);
+    if (index === undefined || rows[index].occurredOn !== row.occurredOn)
+      return false;
+    expected.delete(month);
+  }
+  return !expected.size;
+}
 
 async function checkPage(
   ctx: MutationCtx,
@@ -102,6 +115,7 @@ async function checkPage(
         .query("ledgerEntries")
         .withIndex("by_transaction", (q) => q.eq("transactionId", tx._id))
         .collect();
+      if (!validMarkers(rows)) await report("movementMonth", tx._id);
       const net = new Map<string, bigint>();
       for (const row of rows) {
         if (row.userId !== userId || !row.amount)

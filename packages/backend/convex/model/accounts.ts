@@ -1,4 +1,11 @@
-import { storageScale } from "@money-tracker/shared/ledger/currencies";
+import { v } from "convex/values";
+import { internal } from "../_generated/api";
+import { systemMutation } from "../functions";
+import { scaleResolver } from "@money-tracker/shared/ledger/scale";
+import {
+  getCurrency,
+  storageScale,
+} from "@money-tracker/shared/ledger/currencies";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { requireOwned } from "./ownership";
@@ -42,4 +49,35 @@ export async function listAccounts(ctx: Reader) {
     name: account.name,
     currencies: account.currencies,
   }));
+}
+
+function findAsset(db: QueryCtx["db"], code: string) {
+  return db
+    .query("cryptoAssets")
+    .withIndex("by_code", (q) => q.eq("code", code))
+    .unique();
+}
+
+export const registerCrypto = systemMutation({
+  args: { code: v.string() },
+  handler: async ({ db }, { code }): Promise<void> => {
+    const { name, crypto, scale } = getCurrency(code);
+    if (!crypto) throw new Error("Unsupported crypto asset");
+    const existing = await findAsset(db, code);
+    if (existing) scaleResolver([existing])(code);
+    else await db.insert("cryptoAssets", { code, name, scale });
+  },
+});
+
+export async function verifyCurrency(
+  ctx: MutationCtx,
+  code: string,
+): Promise<void> {
+  if (!getCurrency(code).crypto) {
+    storageScale(code);
+    return;
+  }
+  const asset = await findAsset(ctx.db, code);
+  if (asset) scaleResolver([asset])(code);
+  else await ctx.runMutation(internal.model.accounts.registerCrypto, { code });
 }

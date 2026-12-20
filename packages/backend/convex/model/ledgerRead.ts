@@ -152,10 +152,10 @@ async function readRecord(
         legacyTxId,
       }),
     ),
-    externalRefs: refs.map(({ transactionId, origin, externalId }) => ({
-      transactionId,
+    externalRefs: refs.map(({ origin, externalId, side }) => ({
       origin,
       externalId,
+      ...(side && { side }),
     })),
   };
 }
@@ -191,10 +191,7 @@ export async function readDraft(
   const { id: transactionId, version, ...header } = row.transaction;
   const draft: LedgerDraft = {
     ...header,
-    externalRefs: row.externalRefs.map(({ origin, externalId }) => ({
-      origin,
-      externalId,
-    })),
+    externalRefs: row.externalRefs,
     lines: row.entries.map(
       ({ accountId, currency, amount, role, occurredOn, legacyTxId }) => {
         const account = byId.get(accountId);
@@ -228,12 +225,7 @@ function monthPart(
   let { occurredOn, budgetMonth } = row.transaction;
   if (entries.length !== row.entries.length) {
     const [full] = buildRawMovements(
-      {
-        transactions: [row.transaction],
-        accounts,
-        entries: row.entries.map((e) => ({ ...e, amount: minor(e.amount) })),
-        externalIds: row.externalRefs,
-      },
+      { movements: [row], accounts },
       storageScale,
     );
     const part = splitLegsByDate(full).find(
@@ -273,4 +265,15 @@ export async function readMonth(
     movements: records.map((r) => monthPart(r, month, accounts)),
     nextCursor: page.isDone ? null : page.continueCursor,
   };
+}
+
+export function firstByMonth(lines: ReadonlyArray<{ occurredOn: string }>) {
+  const first = new Map<string, number>();
+  for (const [index, line] of lines.entries()) {
+    const month = line.occurredOn.slice(0, 7);
+    const prior = first.get(month);
+    if (prior === undefined || line.occurredOn < lines[prior].occurredOn)
+      first.set(month, index);
+  }
+  return first;
 }

@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { userMutation, userQuery } from "./functions";
-import { operation, accountFields, money } from "./ledgerSchema";
+import { edit, operation, accountFields, money } from "./ledgerSchema";
 import {
   buildDraft,
   editOperation,
@@ -27,6 +27,8 @@ export const transferSuggestions = userQuery({
 export const confirmTransfer = userMutation({
   args: {
     sentEntryId: v.id("ledgerEntries"),
+    sentVersion: v.number(),
+    receivedVersion: v.number(),
     receivedEntryId: v.id("ledgerEntries"),
     rates,
   },
@@ -46,7 +48,7 @@ export const creditTransfer = userMutation({
   handler: credit,
 });
 export const replace = userMutation({
-  args: { ...target, operation },
+  args: { ...target, operation: edit },
   handler: editOperation,
 });
 export const remove = userMutation({

@@ -1,5 +1,5 @@
 import { LEDGER_KEYS } from "./accounts";
-import { fromMinor } from "./amounts";
+import { fromMinor, minor } from "./amounts";
 import type { ScaleOf } from "./scale";
 import type {
   CrossCurrencyFlow,
@@ -18,13 +18,11 @@ import type {
 } from "./constants";
 
 export interface MovementSourceRows {
-  transactions: ReadonlyArray<LedgerTransaction & { leg?: MovementLeg | null }>;
-  entries: ReadonlyArray<LedgerEntry>;
   accounts: ReadonlyArray<LedgerAccount>;
-  externalIds: ReadonlyArray<{
-    transactionId: string;
-    origin: string;
-    externalId: string;
+  movements: ReadonlyArray<{
+    transaction: LedgerTransaction & { leg?: MovementLeg | null };
+    entries: ReadonlyArray<LedgerEntry>;
+    externalRefs: ReadonlyArray<MovementExternalRef>;
   }>;
 }
 
@@ -50,46 +48,33 @@ export function buildRawMovements(
   scaleOf: ScaleOf,
 ): Movement[] {
   const accountsById = new Map(rows.accounts.map((a) => [a.id, a]));
-  const linesByTx = new Map<string, MovementLine[]>();
-  for (const entry of rows.entries) {
-    const account = accountsById.get(entry.accountId);
-    if (!account) continue;
-    const lines = linesByTx.get(entry.transactionId) ?? [];
-    lines.push({
-      id: entry.id,
-      accountId: account.id,
-      kind: account.kind,
-      key: account.key,
-      currency: account.currency,
-      amount: fromMinor(entry.amount, scaleOf(account.currency)),
-      role: entry.role,
-      occurredOn: entry.occurredOn,
-      legacyTxId: entry.legacyTxId,
+  return rows.movements.map(({ transaction, entries, externalRefs }) => {
+    const lines = entries.map((entry): MovementLine => {
+      const account = accountsById.get(entry.accountId);
+      if (!account || entry.transactionId !== transaction.id)
+        throw new Error("Invalid movement entry");
+      return {
+        id: entry.id,
+        accountId: account.id,
+        kind: account.kind,
+        key: account.key,
+        currency: account.currency,
+        amount: fromMinor(minor(entry.amount), scaleOf(account.currency)),
+        role: entry.role,
+        occurredOn: entry.occurredOn,
+        legacyTxId: entry.legacyTxId,
+      };
     });
-    linesByTx.set(entry.transactionId, lines);
-  }
-  const refsByTx = new Map<string, MovementExternalRef[]>();
-  for (const ref of rows.externalIds) {
-    const refs = refsByTx.get(ref.transactionId) ?? [];
-    refs.push({ origin: ref.origin, externalId: ref.externalId });
-    refsByTx.set(ref.transactionId, refs);
-  }
-  return rows.transactions.map((tx) => ({
-    id: tx.leg ? legId(tx.id, tx.occurredOn) : tx.id,
-    version: tx.version,
-    occurredOn: tx.occurredOn,
-    occurredAt: tx.occurredAt,
-    budgetMonth: tx.budgetMonth,
-    note: tx.note,
-    comment: tx.comment,
-    tags: tx.tags,
-    recurringId: tx.recurringId,
-    isFixed: tx.isFixed,
-    transitDestination: tx.transitDestination,
-    externalRefs: refsByTx.get(tx.id) ?? [],
-    lines: linesByTx.get(tx.id) ?? [],
-    leg: tx.leg ?? null,
-  }));
+    return {
+      ...transaction,
+      id: transaction.leg
+        ? legId(transaction.id, transaction.occurredOn)
+        : transaction.id,
+      lines,
+      externalRefs: [...externalRefs],
+      leg: transaction.leg ?? null,
+    };
+  });
 }
 
 function legId(id: string, day: string) {
@@ -97,7 +82,8 @@ function legId(id: string, day: string) {
 }
 
 export function splitLegsByDate(movement: Movement): Movement[] {
-  const principal = assetLines(movement).filter(isPrincipalLine);
+  if (movement.leg) return [movement];
+  const principal = principalAssetLines(movement);
   const dates = [...new Set(principal.map((line) => line.occurredOn))].sort();
   if (dates.length < 2 || !isOwnMovement(movement)) return [movement];
   const type = movementType(movement);
@@ -255,7 +241,7 @@ export function crossCurrencyFlow(
       (line) => line.kind === flow.kind && !isFeeLine(line),
     ),
   );
-  const charged = soleCurrencyTotal(assetLines(movement));
+  const charged = soleCurrencyTotal(principalAssetLines(movement));
   if (!spent || !charged || spent.currency === charged.currency) return null;
   return { spent, charged };
 }

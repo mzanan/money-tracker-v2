@@ -38,30 +38,25 @@ export function withdrawalGroupOf(draft: LedgerDraft): string | null {
   return null;
 }
 
-function isBankPrincipal(line: PostingLine): boolean {
-  return (
-    line.account.kind === "asset" &&
-    line.account.key !== MANUAL_SOURCE &&
-    line.role === "withdrawal"
-  );
+function isWithdrawalAsset(line: PostingLine): boolean {
+  return line.account.kind === "asset" && line.role === "withdrawal";
 }
 
 export function bankWithdrawalLine(draft: LedgerDraft): PostingLine | null {
   return (
-    draft.lines.find((line) => isBankPrincipal(line) && line.amount < 0) ?? null
+    draft.lines.find((line) => isWithdrawalAsset(line) && line.amount < 0) ??
+    null
   );
 }
 
 export function hasCashLeg(draft: LedgerDraft): boolean {
-  return draft.lines.some(
-    (line) =>
-      line.account.kind === "asset" &&
-      line.account.key === MANUAL_SOURCE &&
-      line.role === "withdrawal",
-  );
+  return draft.lines.some((line) => isWithdrawalAsset(line) && line.amount > 0);
 }
 
-export function withoutCashLeg(draft: LedgerDraft, group: string): LedgerDraft {
+export function withoutCashLeg(
+  draft: LedgerDraft,
+  group: string | null,
+): LedgerDraft {
   const bank = bankWithdrawalLine(draft);
   if (!bank) return draft;
   const fees = draft.lines.filter((line) => line.role === "fee");
@@ -80,27 +75,33 @@ export function withoutCashLeg(draft: LedgerDraft, group: string): LedgerDraft {
       ...draft.externalRefs.filter(
         (ref) => withdrawalGroupFrom(ref.externalId) === null,
       ),
-      withdrawalRef(bank.account.key, group),
+      ...(group ? [withdrawalRef(bank.account.key, group)] : []),
     ],
   };
 }
 
-export function withCashLeg(
-  draft: LedgerDraft,
-  group: string,
-  cash: Money,
-  scaleOf: ScaleOf,
-): LedgerDraft {
-  const bank = bankWithdrawalLine(draft);
-  if (!bank) return draft;
-  const cashMinor = minorOf(cash, scaleOf);
-  const sameCurrency = cash.currency === bank.account.currency;
-  if (sameCurrency && cashMinor > -bank.amount) {
+export function withdrawalGap(charged: number, cash: number): number {
+  if (cash > charged)
     throw new AmountPrecisionError(
       "The cash amount can't be more than the withdrawal charge",
     );
-  }
-  const gap = sameCurrency ? -bank.amount - cashMinor : 0;
+  return charged - cash;
+}
+
+export function withCashLeg(
+  draft: LedgerDraft,
+  group: string | null,
+  cash: Money,
+  scaleOf: ScaleOf,
+  cashAccountId: string,
+): LedgerDraft {
+  const bank = bankWithdrawalLine(draft);
+  if (!bank) return draft;
+  if (!cashAccountId || bank.account.key === cashAccountId)
+    throw new Error("Invalid cash account");
+  const cashMinor = minorOf(cash, scaleOf);
+  const sameCurrency = cash.currency === bank.account.currency;
+  const gap = sameCurrency ? withdrawalGap(-bank.amount, cashMinor) : 0;
   const bankLine: PostingLine = sameCurrency
     ? { ...bank, amount: -cashMinor }
     : bank;
@@ -120,7 +121,7 @@ export function withCashLeg(
       : [];
   const cashLine: PostingLine = {
     ...bank,
-    account: assetRef(MANUAL_SOURCE, cash.currency),
+    account: assetRef(cashAccountId, cash.currency),
     amount: cashMinor,
     legacyTxId: null,
   };
@@ -142,8 +143,12 @@ export function withCashLeg(
       ...draft.externalRefs.filter(
         (ref) => withdrawalGroupFrom(ref.externalId) === null,
       ),
-      withdrawalRef(bank.account.key, group, "out"),
-      withdrawalRef(MANUAL_SOURCE, group, "in"),
+      ...(group
+        ? [
+            withdrawalRef(bank.account.key, group, "out"),
+            withdrawalRef(cashAccountId, group, "in"),
+          ]
+        : []),
     ],
   };
 }

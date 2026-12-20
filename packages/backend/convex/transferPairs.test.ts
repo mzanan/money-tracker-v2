@@ -8,12 +8,13 @@ import { data, raw, seed } from "./testing/ledger.fixture";
 const rates = { USD: 1, EUR: 0.93 };
 const sentOn = "2026-01-31",
   receivedOn = "2026-02-01";
-async function imported() {
+async function imported(incomingFeeCurrency?: string) {
   const h = await setup(),
     user = h.asBob;
   await seed(h, "Wise", "USD");
   await seed(h, "Banco", "EUR");
   await seed(h, "Banco", "USD");
+  if (incomingFeeCurrency === "GBP") await seed(h, "Banco", "GBP");
   async function add(
     source: string,
     kind: "income" | "expense",
@@ -22,6 +23,7 @@ async function imported() {
     occurredOn: string,
     ref: string,
     fee = 0,
+    feeCurrency = currency,
   ) {
     const lines = flowLines({
       source,
@@ -32,7 +34,12 @@ async function imported() {
     });
     if (fee)
       lines.push(
-        ...feeLines(source, { currency, amount: fee }, occurredOn, scaleOf),
+        ...feeLines(
+          source,
+          { currency: feeCurrency, amount: fee },
+          occurredOn,
+          scaleOf,
+        ),
       );
     const draft = {
       ...data(lines, occurredOn),
@@ -50,6 +57,8 @@ async function imported() {
     93,
     receivedOn,
     "credit",
+    incomingFeeCurrency ? 1 : 0,
+    incomingFeeCurrency,
   );
   const matches = async () =>
     (await user.query(api.ledger.transferSuggestions, { id: out.id, rates }))
@@ -59,12 +68,53 @@ async function imported() {
     return {
       sentEntryId: pair.sent.entryId,
       receivedEntryId: pair.received.entryId,
+      sentVersion: pair.sent.version,
+      receivedVersion: pair.received.version,
       rates,
     };
   };
   const balances = () => user.query(api.ledger.balances, {});
   return { ...h, user, out, incoming, add, matches, select, balances };
 }
+
+it.each(["USD", "GBP"])(
+  "protects an imported destination fee charged in %s on an EUR receipt",
+  async (currency) => {
+    const { user, out, select, balances } = await imported(currency);
+    const before = await balances();
+    expect(before).toContainEqual(
+      expect.objectContaining({ currency, balance: -100n }),
+    );
+    await user.mutation(api.ledger.confirmTransfer, await select());
+    const accounts = await user.query(api.ledger.accounts, {});
+    const target = { id: out.id, expectedVersion: 2 };
+    const operation = {
+      kind: "transfer" as const,
+      accountId: accounts.find((a) => a.name === "Wise")!.id,
+      destinationId: accounts.find((a) => a.name === "Banco")!.id,
+      occurredOn: sentOn,
+      receivedOn,
+      money: { currency: "USD", amount: 10000n },
+      received: { currency: "EUR", amount: 9300n },
+      fee: { currency: "USD", amount: 200n },
+    };
+    for (const destinationFee of [undefined, 100n]) {
+      await expect(
+        user.mutation(api.ledger.replace, {
+          ...target,
+          operation: { ...operation, destinationFee },
+        }),
+      ).rejects.toThrow("Cannot represent");
+    }
+    await user.mutation(api.ledger.replace, {
+      ...target,
+      operation: { kind: "details", note: "Confirmed" },
+    });
+    expect(await balances()).toEqual(before);
+    const page = await user.query(api.ledger.month, { month: "2026-02" });
+    expect(page.movements[0].transaction.version).toBe(3);
+  },
+);
 
 it("suggests from either bank and links only after confirmation, preserving fees and import identities", async () => {
   const { user, t, out, incoming, matches, select, balances } =
@@ -212,6 +262,8 @@ it("pages through unrelated transfers and suggests a same-currency match without
     await user.mutation(api.ledger.confirmTransfer, {
       sentEntryId: pair.sent.entryId,
       receivedEntryId: pair.received.entryId,
+      sentVersion: pair.sent.version,
+      receivedVersion: pair.received.version,
     }),
   ).toBe(out.id);
 });
@@ -254,4 +306,24 @@ it("does not pair manual lookalikes or change stored amounts to fit a reference 
   ).matches;
   expect(options).toHaveLength(2);
   expect(options.map((m) => m.received.money.amount)).toEqual([9300n, 9200n]);
+});
+
+it("rejects a confirmation selected before a details edit even though the entries are unchanged", async () => {
+  const { user, incoming, select, balances } = await imported();
+  const selection = await select();
+  const before = await balances();
+  await user.mutation(api.ledger.replace, {
+    id: incoming.id,
+    expectedVersion: selection.receivedVersion,
+    operation: { kind: "details", comment: "Check source" },
+  });
+  const current = await select();
+  expect(current.receivedEntryId).toBe(selection.receivedEntryId);
+  expect(current.receivedVersion).toBe(selection.receivedVersion + 1);
+  await expect(
+    user.mutation(api.ledger.confirmTransfer, selection),
+  ).rejects.toThrow("STALE_VERSION");
+  expect(await balances()).toEqual(before);
+  await user.mutation(api.ledger.confirmTransfer, current);
+  expect(await balances()).toEqual(before);
 });

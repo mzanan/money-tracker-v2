@@ -8,33 +8,32 @@ import {
   validDay,
   type LedgerDraft,
 } from "@money-tracker/shared/ledger/posting";
-import { scaleResolver } from "@money-tracker/shared/ledger/scale";
-import { getCurrency } from "@money-tracker/shared/ledger/currencies";
+import { verifyCurrency } from "./accounts";
+import { getOwned } from "./ownership";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { accountBalance } from "./ledgerRead";
+import { accountBalance, firstByMonth } from "./ledgerRead";
 import { aggregate, stored } from "./amounts";
 import { initialVersion, nextVersion } from "./versions";
 
 const MAX_REVISION_BYTES = 1024 * 1024 - 128;
 
-type Writer = Pick<MutationCtx, "db"> & { user: Doc<"users"> };
+type Writer = MutationCtx & { user: Doc<"users"> };
 type Transaction = Id<"ledgerTransactions">;
 export type EditTarget = { id: Transaction; expectedVersion: number };
-async function resolve({ db, user }: Writer, ref: AccountRef) {
+async function visibleAccount(ctx: Writer, key: string) {
+  const id = ctx.db.normalizeId("accounts", key);
+  const account = id ? await getOwned(ctx, "accounts", id) : null;
+  if (!account) throw new Error("Unknown account");
+  return account;
+}
+
+async function resolve(ctx: Writer, ref: AccountRef) {
+  const { db, user } = ctx;
   const { currency, kind, key } = ref;
-  const asset = getCurrency(currency).crypto
-    ? await db
-        .query("cryptoAssets")
-        .withIndex("by_code", (q) => q.eq("code", currency))
-        .unique()
-    : null;
-  scaleResolver(asset ? [asset] : [])(currency);
   let name = systemAccountName(ref);
   if (kind === "asset") {
-    const id = db.normalizeId("accounts", key);
-    const owner = id ? await db.get("accounts", id) : null;
-    if (!owner || owner.userId !== user._id) throw new Error("Unknown account");
+    const owner = await visibleAccount(ctx, key);
     if (owner.currencies.length && !owner.currencies.includes(currency))
       throw new Error("Currency not allowed");
     name = currency;
@@ -61,10 +60,11 @@ async function resolve({ db, user }: Writer, ref: AccountRef) {
 }
 
 async function validateDraft(
-  { db, user }: Writer,
+  ctx: Writer,
   draft: LedgerDraft,
   id?: Transaction,
 ) {
+  const { db, user } = ctx;
   const error = postingError(draft);
   if (error) throw new Error(error);
   if (draft.recurringId !== null)
@@ -78,11 +78,8 @@ async function validateDraft(
     (draft.budgetMonth != null && !validDay(draft.budgetMonth + "-01"))
   )
     throw new Error("Invalid date");
-  if (draft.transitDestination != null) {
-    const target = db.normalizeId("accounts", draft.transitDestination);
-    const owner = target ? await db.get("accounts", target) : null;
-    if (!owner || owner.userId !== user._id) throw new Error("Unknown account");
-  }
+  if (draft.transitDestination != null)
+    await visibleAccount(ctx, draft.transitDestination);
   const seen = new Set<string>();
   let unmatched = false;
   let existing: Transaction | undefined;
@@ -221,20 +218,16 @@ async function write(
       version: replacement.version,
       transitDestination: header.transitDestination ?? null,
     });
-  const firstByMonth = new Map<string, number>();
-  for (const [index, line] of lines.entries()) {
-    const month = line.occurredOn.slice(0, 7);
-    const first = firstByMonth.get(month);
-    if (first === undefined || line.occurredOn < lines[first].occurredOn)
-      firstByMonth.set(month, index);
-  }
+  const markers = firstByMonth(lines);
+  for (const code of new Set(lines.map((line) => line.account.currency)))
+    await verifyCurrency(ctx, code);
   for (const [index, line] of lines.entries()) {
     const month = line.occurredOn.slice(0, 7);
     const { account, amount, ...rest } = line;
     const accountId = await resolve(ctx, account);
     const entry = {
       ...rest,
-      movementMonth: firstByMonth.get(month) === index ? month : null,
+      movementMonth: markers.get(month) === index ? month : null,
       userId,
       transactionId,
       accountId,
@@ -246,9 +239,7 @@ async function write(
   }
   for (const ref of externalRefs)
     await db.insert("ledgerExternalIds", { userId, transactionId, ...ref });
-  const { revision } = await revisionOf(ctx, transactionId);
-  if (getDocumentSize(revision) > MAX_REVISION_BYTES)
-    throw new Error("Movement is too large to archive");
+  await checkRevisionSize(ctx, transactionId);
   await applyDeltas(ctx, deltas);
   await mark(ctx, [header.occurredOn, ...lines.map((l) => l.occurredOn)]);
   return transactionId;
@@ -276,18 +267,45 @@ async function revisionOf(ctx: Writer, transactionId: Transaction) {
   };
   return { revision, transaction, entries, refs };
 }
+async function checkRevisionSize(ctx: Writer, id: Transaction) {
+  const { revision } = await revisionOf(ctx, id);
+  if (getDocumentSize(revision) > MAX_REVISION_BYTES)
+    throw new Error("Movement is too large to archive");
+}
+
+async function saveRevision(ctx: Writer, { id, expectedVersion }: EditTarget) {
+  const { revision, transaction, entries, refs } = await revisionOf(ctx, id);
+  const version = nextVersion(transaction, expectedVersion);
+  await ctx.db.insert("ledgerRevisions", revision);
+  return { transaction, entries, refs, version };
+}
+
+export async function updateDetails(
+  ctx: Writer,
+  target: EditTarget,
+  input: Partial<Pick<LedgerDraft, "note" | "comment" | "tags">>,
+) {
+  const changes: typeof input = {};
+  if (input.note !== undefined) changes.note = input.note;
+  if (input.comment !== undefined) changes.comment = input.comment;
+  if (input.tags !== undefined) changes.tags = input.tags;
+  if (!Object.keys(changes).length) throw new Error("Missing details");
+  const { version } = await saveRevision(ctx, target);
+  await ctx.db.patch("ledgerTransactions", target.id, { ...changes, version });
+  await checkRevisionSize(ctx, target.id);
+  return target.id;
+}
+
 async function archive(
   ctx: Writer,
-  { id: transactionId, expectedVersion }: EditTarget,
+  target: EditTarget,
   deltas = new Map<string, Delta>(),
 ) {
   const { db } = ctx;
-  const { revision, transaction, entries, refs } = await revisionOf(
+  const { transaction, entries, refs, version } = await saveRevision(
     ctx,
-    transactionId,
+    target,
   );
-  const version = nextVersion(transaction, expectedVersion);
-  await db.insert("ledgerRevisions", revision);
   for (const entry of entries) {
     accumulate(deltas, entry, -1);
     await db.delete("ledgerEntries", entry._id);
@@ -297,7 +315,7 @@ async function archive(
     transaction.occurredOn,
     ...entries.map((e) => e.occurredOn),
   ]);
-  return { deltas, replacement: { id: transactionId, version } };
+  return { deltas, replacement: { id: target.id, version } };
 }
 export async function postTransaction(ctx: Writer, draft: LedgerDraft) {
   return (await validateDraft(ctx, draft)) ?? write(ctx, draft, new Map());

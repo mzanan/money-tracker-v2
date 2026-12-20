@@ -2,7 +2,7 @@ import { fromMinor } from "./amounts";
 import { transferLines } from "./builders";
 import type { FxRates } from "./constants";
 import { storageScale } from "./currencies";
-import { relativeUsdDiff, toUsdPair } from "./currency";
+import { relativeUsdDiff, toUsdPair } from "./currencyMath";
 import { priorFeeLines } from "./edits";
 import type { LedgerDraft } from "./posting";
 
@@ -112,6 +112,12 @@ export function pairedTransfer(
       ...priorFeeLines(out),
       ...priorFeeLines(incoming),
     ],
-    externalRefs: [...out.externalRefs, ...incoming.externalRefs],
+    externalRefs: [
+      ...out.externalRefs.map((ref) => ({ ...ref, side: "sent" as const })),
+      ...incoming.externalRefs.map((ref) => ({
+        ...ref,
+        side: "received" as const,
+      })),
+    ],
   };
 }

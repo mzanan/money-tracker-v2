@@ -13,6 +13,7 @@ export interface PostingLine {
 export interface ExternalRef {
   origin: string;
   externalId: string;
+  side?: "sent" | "received";
 }
 
 export interface LedgerDraft {

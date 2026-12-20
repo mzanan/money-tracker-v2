@@ -1,3 +1,4 @@
+import type { ExternalRef } from "./posting";
 import type { FxRates, LedgerAccountKind, LedgerEntryRole } from "./constants";
 
 export interface MovementLine {
@@ -12,10 +13,7 @@ export interface MovementLine {
   legacyTxId: string | null;
 }
 
-export interface MovementExternalRef {
-  origin: string;
-  externalId: string;
-}
+export type MovementExternalRef = ExternalRef;
 
 export interface Movement {
   id: string;

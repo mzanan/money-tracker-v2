@@ -113,3 +113,46 @@ it("keeps one finding per imbalance and resolves it on recovery", async () => {
   await run();
   expect((await findings())[0].resolvedAt).toBeDefined();
 });
+
+it.each(["missing", "duplicate", "wrong month"])(
+  "reports a %s movement marker without rewriting the entries",
+  async (problem) => {
+    vi.useFakeTimers();
+    const h = await setup();
+    await seed(h);
+    const id = await h.asBob.mutation(raw.post, { draft: expense() });
+    const entries = () =>
+      h.t.run(({ db }) => db.query("ledgerEntries").collect());
+    const originals = await entries();
+    const row = originals.find((e) =>
+      problem === "duplicate" ? !e.movementMonth : !!e.movementMonth,
+    )!;
+    const movementMonth =
+      problem === "missing"
+        ? null
+        : problem === "duplicate"
+          ? "2026-01"
+          : "2026-02";
+    await h.t.run(({ db }) =>
+      db.patch("ledgerEntries", row._id, { movementMonth }),
+    );
+    const damaged = await entries();
+    const run = async () => {
+      await h.t.mutation(internal.model.reconcile.weekly, {});
+      await h.t.finishAllScheduledFunctions(vi.runAllTimers);
+    };
+    const issues = () =>
+      h.t.run(({ db }) => db.query("reconcileFindings").collect());
+    await run();
+    await run();
+    expect(await issues()).toEqual([
+      expect.objectContaining({ check: "movementMonth", detail: id }),
+    ]);
+    expect(await entries()).toEqual(damaged);
+    await h.t.run(({ db }) =>
+      db.patch("ledgerEntries", row._id, { movementMonth: row.movementMonth }),
+    );
+    await run();
+    expect((await issues())[0].resolvedAt).toBeDefined();
+  },
+);

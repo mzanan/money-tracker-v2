@@ -7,12 +7,7 @@ import {
 } from "./externalIds";
 import { flowLines, minorFlowLines, type Money } from "./builders";
 import { sameMinorAmount } from "./amounts";
-import {
-  assetLines,
-  isOwnMovement,
-  movementType,
-  principalAssetLines,
-} from "./movements";
+import { isOwnMovement, movementType, principalAssetLines } from "./movements";
 import type { ExternalRef, LedgerDraft, PostingLine } from "./posting";
 import type { ScaleOf } from "./scale";
 import type { TransactionKind } from "./constants";
@@ -20,7 +15,7 @@ import type { FlowFields } from "./constants";
 import type { Movement } from "./ledger";
 
 export function isSyncedMovement(movement: Movement): boolean {
-  return assetLines(movement).some((line) => kindOfSource(line.key) === "api");
+  return hasSyncedRef(movement);
 }
 
 export function timeEditLocked(movement: Movement): boolean {
@@ -28,7 +23,9 @@ export function timeEditLocked(movement: Movement): boolean {
   return movement.leg != null || isSyncedMovement(movement) || days.size > 1;
 }
 
-export function hasSyncedRef(movement: Movement): boolean {
+export function hasSyncedRef(
+  movement: Pick<Movement, "externalRefs">,
+): boolean {
   return movement.externalRefs.some(
     (ref) =>
       kindOfSource(ref.origin) === "api" && isSyncedExternalId(ref.externalId),
@@ -211,16 +208,26 @@ function standaloneLegs(draft: LedgerDraft): StandaloneLeg[] {
 }
 
 function legIndexFor(ref: ExternalRef, legs: StandaloneLeg[]): number {
-  const candidates = legs
-    .map((leg, index) => ({ leg, index }))
-    .filter(({ leg }) => leg.source === ref.origin);
-  if (candidates.length === 0) return 0;
-  const wantsIncome = ref.externalId.endsWith(LEG_IN_SUFFIX);
-  const wantsExpense = ref.externalId.endsWith(LEG_OUT_SUFFIX);
-  const bySide = candidates.find(({ leg }) =>
-    wantsIncome ? leg.minor > 0 : wantsExpense ? leg.minor < 0 : false,
-  );
-  return (bySide ?? candidates[0]!).index;
+  const indexed = legs.map((leg, index) => ({ leg, index }));
+  const side =
+    ref.side ??
+    (ref.externalId.endsWith(LEG_IN_SUFFIX)
+      ? "received"
+      : ref.externalId.endsWith(LEG_OUT_SUFFIX)
+        ? "sent"
+        : undefined);
+  if (!ref.side && legs.length === 1) return 0;
+  const legacy = ref.side
+    ? []
+    : indexed.filter(({ leg }) => leg.source === ref.origin);
+  const candidates = legacy.length ? legacy : indexed;
+  const matches = side
+    ? candidates.filter(({ leg }) =>
+        side === "sent" ? leg.minor < 0 : leg.minor > 0,
+      )
+    : candidates;
+  if (matches.length !== 1) throw new Error("Ambiguous transfer reference");
+  return matches[0]!.index;
 }
 
 function legKey(source: string, currency: string): string {
@@ -242,6 +249,7 @@ function feeLinesByLeg(
     const counter = counters.find(
       (candidate) =>
         !used.has(candidate) &&
+        candidate.occurredOn === line.occurredOn &&
         candidate.account.currency === line.account.currency &&
         candidate.amount === -line.amount,
     );
@@ -250,8 +258,9 @@ function feeLinesByLeg(
     }
     used.add(counter);
     const index =
-      legIndex.get(legKey(line.account.key, line.account.currency)) ?? 0;
-    byLeg[index]!.push(line, counter);
+      legIndex.get(legKey(line.account.key, line.account.currency)) ??
+      legs.findIndex((leg) => leg.source === line.account.key);
+    byLeg[Math.max(index, 0)]!.push(line, counter);
   }
   const unpaired = counters.filter((line) => !used.has(line));
   if (unpaired.length > 0 && byLeg.length > 0) byLeg[0]!.push(...unpaired);
@@ -267,7 +276,10 @@ export function splitTransfer(draft: LedgerDraft): LedgerDraft[] {
   const refsByLeg = new Map<number, ExternalRef[]>();
   for (const ref of refs) {
     const index = legIndexFor(ref, legs);
-    refsByLeg.set(index, [...(refsByLeg.get(index) ?? []), ref]);
+    refsByLeg.set(index, [
+      ...(refsByLeg.get(index) ?? []),
+      { origin: ref.origin, externalId: ref.externalId },
+    ]);
   }
   return legs.map((leg, index) => {
     const kind = leg.minor < 0 ? "expense" : "income";

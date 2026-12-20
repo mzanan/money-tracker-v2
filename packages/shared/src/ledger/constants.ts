@@ -40,7 +40,7 @@ export interface LedgerEntry {
   id: string;
   accountId: string;
   transactionId: string;
-  amount: number;
+  amount: bigint;
   role: LedgerEntryRole;
   occurredOn: string;
   legacyTxId: string | null;

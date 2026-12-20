@@ -1,5 +1,4 @@
 import { isWithdrawalMovement, splitTransfer } from "./edits";
-import { sourcesOf } from "./movements";
 import type { LedgerDraft } from "./posting";
 import {
   bankWithdrawalLine,
@@ -19,11 +18,17 @@ export function draftsWithoutSource(
   source: string,
 ): LedgerDraft[] {
   const { movement, draft } = record;
-  if (sourcesOf(movement).every((key) => key === source)) return [];
+  if (!touches(draft, source)) return [draft];
+  if (
+    !draft.lines.some(
+      (l) => l.account.kind === "asset" && l.account.key !== source,
+    )
+  )
+    return [];
   if (isWithdrawalMovement(movement)) {
     const bank = bankWithdrawalLine(draft);
     const group = withdrawalGroupOf(draft);
-    if (!bank || !group || bank.account.key === source) return [];
+    if (!bank || bank.account.key === source) return [];
     const kept = withoutCashLeg(draft, group);
     return touches(kept, source) ? [] : [kept];
   }

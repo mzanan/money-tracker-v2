@@ -23,3 +23,9 @@ export function isExactInMinor(amount: number, scale: number): boolean {
 export function sameMinorAmount(a: number, b: number, scale: number): boolean {
   return toMinor(a, scale) === toMinor(b, scale);
 }
+
+export function minor(value: bigint) {
+  const amount = Number(value);
+  if (!Number.isSafeInteger(amount)) throw new Error("Unsafe amount");
+  return amount;
+}

@@ -11,7 +11,7 @@ import {
   primaryAssetLine,
   touchesSource,
 } from "./movements";
-import { isNegligible } from "./currency";
+import { isNegligible } from "./currencyMath";
 import { convertAsOf, lineValue, missingRates } from "./valuation";
 import type {
   FlowKind,

@@ -3,9 +3,12 @@ import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
 import { day, expense, raw, seed } from "./testing/ledger.fixture";
 import type { Id } from "./_generated/dataModel";
-import { buildRawMovements } from "@money-tracker/shared/ledger/movements";
+import {
+  buildRawMovements,
+  spentFlow,
+  crossCurrencyFlow,
+} from "@money-tracker/shared/ledger/movements";
 import { storageScale } from "@money-tracker/shared/ledger/currencies";
-import { minor } from "./model/amounts";
 
 const payment = (
   accountId: Id<"accounts">,
@@ -112,7 +115,7 @@ it("builds postings on the server and rejects invalid requests atomically", asyn
   await asBob.mutation(api.ledger.replace, {
     id,
     expectedVersion: month.movements[0].transaction.version,
-    operation: { ...operation, kind: "income" },
+    operation: { ...operation, kind: "income", fee: null },
   });
   expect((await asBob.query(api.ledger.balances, {}))[0].balance).toBe(100n);
   await asBob.mutation(api.ledger.remove, { id, expectedVersion: 2 });
@@ -133,19 +136,8 @@ it("keeps import identity across public edits and supplies storage-independent m
     operation: payment(account.id, "USD", 275n),
   });
   expect(await h.asBob.mutation(raw.post, { draft })).toBe(id);
-  const {
-    movements: [row],
-    accounts,
-  } = await h.asBob.query(api.ledger.month, { month: "2026-01" });
-  const [movement] = buildRawMovements(
-    {
-      transactions: [row.transaction],
-      accounts,
-      entries: row.entries.map((e) => ({ ...e, amount: minor(e.amount) })),
-      externalIds: row.externalRefs,
-    },
-    storageScale,
-  );
+  const page = await h.asBob.query(api.ledger.month, { month: "2026-01" });
+  const [movement] = buildRawMovements(page, storageScale);
   expect(movement.version).toBe(2);
   expect(movement.externalRefs).toEqual(draft.externalRefs);
   expect(movement.lines.map((line) => line.amount)).toEqual([-2.75, 2.75]);
@@ -182,3 +174,57 @@ it("records opening and withdrawal amounts in minor units without rounding", asy
     ]),
   );
 });
+
+it.each(["EUR", "USD"])(
+  "separates a %s fee from both sides of a cross-currency purchase",
+  async (currency) => {
+    const { asBob } = await setup();
+    const accountId = await asBob.mutation(api.ledger.createAccount, {
+      name: "Card",
+      currencies: [],
+    });
+    await asBob.mutation(api.ledger.post, {
+      operation: {
+        ...payment(accountId, "USD", 10000n),
+        countervalue: { currency: "EUR", amount: 9300n },
+        fee: { currency, amount: 200n },
+      },
+    });
+    const page = await asBob.query(api.ledger.month, { month: "2026-01" });
+    const [item] = buildRawMovements(page, storageScale);
+    expect(spentFlow(item)).toMatchObject({ amount: 93, currency: "EUR" });
+    expect(crossCurrencyFlow(item)?.charged).toEqual({
+      amount: 100,
+      currency: "USD",
+    });
+  },
+);
+
+it.each(["USDT", "USDC"])(
+  "initializes %s from the catalog exactly once and refuses scale drift",
+  async (currency) => {
+    const { t, asBob } = await setup();
+    const accountId = await asBob.mutation(api.ledger.createAccount, {
+      name: "Wallet",
+      currencies: [currency],
+    });
+    const pay = () =>
+      asBob.mutation(api.ledger.post, {
+        operation: payment(accountId, currency, 1234567n),
+      });
+    await Promise.all([pay(), pay()]);
+    const rows = () => t.run(({ db }) => db.query("cryptoAssets").collect());
+    const assets = await rows();
+    expect(assets).toEqual([
+      expect.objectContaining({ code: currency, scale: 6 }),
+    ]);
+    await t.run(({ db }) =>
+      db.patch("cryptoAssets", assets[0]._id, { scale: 4 }),
+    );
+    await expect(pay()).rejects.toThrow("Scale drift");
+    expect((await rows())[0].scale).toBe(4);
+    expect((await asBob.query(api.ledger.balances, {}))[0].balance).toBe(
+      -2469134n,
+    );
+  },
+);

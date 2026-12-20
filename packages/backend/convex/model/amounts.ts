@@ -1,11 +1,8 @@
 import type { Infer } from "convex/values";
 import type { draft } from "../ledgerSchema";
 import type { LedgerDraft } from "@money-tracker/shared/ledger/posting";
-export function minor(value: bigint) {
-  const amount = Number(value);
-  if (!Number.isSafeInteger(amount)) throw new Error("Unsafe amount");
-  return amount;
-}
+import { minor } from "@money-tracker/shared/ledger/amounts";
+export { minor };
 export function stored(value: number) {
   if (!Number.isSafeInteger(value)) throw new Error("Unsafe amount");
   return BigInt(value);

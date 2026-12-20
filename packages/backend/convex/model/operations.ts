@@ -4,26 +4,77 @@ import {
   crossCurrencyFlowLines,
   feeLines,
   openingLines,
-  transferLines,
+  transferPosting,
 } from "@money-tracker/shared/ledger/builders";
 import {
   emptyDraft,
   type LedgerDraft,
+  type PostingLine,
 } from "@money-tracker/shared/ledger/posting";
-import type { operation } from "../ledgerSchema";
+import { hasSyncedRef } from "@money-tracker/shared/ledger/edits";
+import { withdrawalGap } from "@money-tracker/shared/ledger/withdrawals";
+import type { edit, operation } from "../ledgerSchema";
 import { minor } from "./amounts";
 import type { MutationCtx } from "../_generated/server";
 import type { Doc } from "../_generated/dataModel";
-import { replaceTransaction, type EditTarget } from "./ledgerWrite";
+import {
+  replaceTransaction,
+  updateDetails,
+  type EditTarget,
+} from "./ledgerWrite";
 import { readDraft } from "./ledgerRead";
-import { getOwned } from "./ownership";
-import { checkVersion, currentVersion } from "./versions";
+import { checkVersion } from "./versions";
 
 const minorUnitScale = () => 0;
 type Operation = Infer<typeof operation>;
 function positive({ amount, currency }: Operation["money"]) {
   if (amount <= BigInt(0)) throw new Error("Amount must be positive");
   return { amount: minor(amount), currency };
+}
+
+function checkedFee(value = BigInt(0)) {
+  if (value < BigInt(0)) throw new Error("Invalid destination fee");
+  return minor(value);
+}
+
+function transfer(
+  input: Extract<Operation, { destinationId: unknown }>,
+  sent: ReturnType<typeof positive>,
+) {
+  const {
+    accountId: origin,
+    destinationId: destination,
+    occurredOn: sentOn,
+  } = input;
+  const receivedOn = input.receivedOn === undefined ? sentOn : input.receivedOn;
+  if (receivedOn !== null && receivedOn < sentOn)
+    throw new Error("Credit before transfer");
+  const net = input.receivedOn === null ? sent : positive(input.received);
+  const same = sent.currency === net.currency;
+  if (origin === destination && same)
+    throw new Error("Identical transfer accounts");
+  const withdrawal = input.kind === "withdrawal";
+  const gap = withdrawal && same ? withdrawalGap(sent.amount, net.amount) : 0;
+  if (gap && input.fee) throw new Error("Withdrawal fee already included");
+  const destinationFee =
+    "destinationFee" in input ? checkedFee(input.destinationFee) : 0;
+  const gross = { ...net, amount: net.amount + destinationFee };
+  const lines = transferPosting({
+    origin,
+    destination,
+    sent: { ...sent, amount: sent.amount - gap },
+    received: gross,
+    originFee: gap,
+    destinationFee,
+    sentOn,
+    receivedOn,
+    role: withdrawal ? "withdrawal" : "amount",
+    scaleOf: minorUnitScale,
+  });
+  return {
+    lines,
+    transitDestination: receivedOn === null ? destination : null,
+  };
 }
 
 export function buildDraft(input: Operation): LedgerDraft {
@@ -46,27 +97,8 @@ export function buildDraft(input: Operation): LedgerDraft {
     ? feeLines(source, positive(input.fee), occurredOn, minorUnitScale)
     : [];
   if ("destinationId" in input) {
-    const pending = input.receivedOn === null;
-    if (input.receivedOn && input.receivedOn < occurredOn)
-      throw new Error("Credit before transfer");
-    const received = pending ? money : positive(input.received);
-    if (source === input.destinationId && money.currency === received.currency)
-      throw new Error("Identical transfer accounts");
-    const lines = transferLines({
-      sent: { source, money, occurredOn },
-      received: {
-        source: input.destinationId,
-        money: received,
-        occurredOn: pending ? null : (input.receivedOn ?? occurredOn),
-      },
-      role: input.kind === "withdrawal" ? "withdrawal" : "amount",
-      scaleOf: minorUnitScale,
-    });
-    return {
-      ...header,
-      transitDestination: pending ? input.destinationId : null,
-      lines: [...lines, ...fees],
-    };
+    const { lines, transitDestination } = transfer(input, money);
+    return { ...header, transitDestination, lines: [...lines, ...fees] };
   }
   const spent = input.countervalue ? positive(input.countervalue) : money;
   if (input.countervalue && spent.currency === money.currency)
@@ -82,26 +114,87 @@ export function buildDraft(input: Operation): LedgerDraft {
   return { ...header, lines: [...lines, ...fees] };
 }
 
+function keepsWithdrawalFee(input: Operation, fee: PostingLine) {
+  return (
+    input.kind === "withdrawal" &&
+    input.accountId === fee.account.key &&
+    input.money.currency === fee.account.currency &&
+    input.received.currency === fee.account.currency &&
+    input.money.amount - input.received.amount === BigInt(-fee.amount)
+  );
+}
+
+function checkFeeEdit(original: LedgerDraft, input: Operation) {
+  const assets = original.lines.filter((line) => line.account.kind === "asset");
+  const fees = assets.filter((line) => line.role === "fee");
+  if (!fees.length) return;
+  const principal = assets.filter(
+    (line) => line.role === "amount" || line.role === "withdrawal",
+  );
+  const debit = principal.find((line) => line.amount < 0);
+  const origin = debit ?? principal[0];
+  const destination =
+    debit?.role === "amount"
+      ? principal.find((line) => line.role === "amount" && line.amount > 0)
+      : undefined;
+  const required = new Set<"origin" | "destination">();
+  for (const fee of fees) {
+    const onOrigin =
+      origin?.account.key === fee.account.key &&
+      origin.occurredOn === fee.occurredOn;
+    const onDestination =
+      destination?.account.key === fee.account.key &&
+      destination.occurredOn === fee.occurredOn &&
+      destination.account.currency === fee.account.currency;
+    if (!onOrigin && !onDestination)
+      throw new Error("Cannot represent the existing fee");
+    if (onOrigin) required.add("origin");
+    if (onDestination) required.add("destination");
+  }
+  if (fees.length > required.size)
+    throw new Error("Cannot represent all existing fees");
+  if (
+    required.has("origin") &&
+    (!("fee" in input) || input.fee === undefined) &&
+    !(debit?.role === "withdrawal" && keepsWithdrawalFee(input, fees[0]!))
+  )
+    throw new Error("Specify the origin fee or null");
+  if (
+    required.has("destination") &&
+    (!("destinationFee" in input) || input.destinationFee === undefined)
+  )
+    throw new Error("Specify the destination fee or zero");
+}
+
 export async function editOperation(
   ctx: MutationCtx & { user: Doc<"users"> },
-  target: EditTarget & { operation: Operation },
+  target: EditTarget & { operation: Infer<typeof edit> },
 ) {
   const { id, operation: input } = target;
-  const original = await getOwned(ctx, "ledgerTransactions", id);
-  if (!original) throw new Error("Unknown transaction");
-  checkVersion(currentVersion(original), target.expectedVersion);
-  const refs = await ctx.db
-    .query("ledgerExternalIds")
-    .withIndex("by_transaction", (q) => q.eq("transactionId", id))
-    .collect();
+  if (input.kind === "details") return updateDetails(ctx, target, input);
+  const { draft: original, expectedVersion } = await readDraft(
+    ctx.db,
+    ctx.user._id,
+    id,
+  );
+  checkVersion(expectedVersion, target.expectedVersion);
+  if (
+    original.externalRefs.some((r) => r.side) &&
+    (input.kind !== "transfer" || input.receivedOn === null)
+  )
+    throw new Error("Separate the imported transfer before changing its kind");
+  if (
+    input.occurredAt !== undefined &&
+    input.occurredAt !== original.occurredAt &&
+    hasSyncedRef(original)
+  )
+    throw new Error("Synced time is locked");
+  checkFeeEdit(original, input);
   const draft = buildDraft({
     ...input,
     occurredAt: input.occurredAt ?? original.occurredAt,
   });
-  draft.externalRefs = refs.map(({ origin, externalId }) => ({
-    origin,
-    externalId,
-  }));
+  draft.externalRefs = original.externalRefs;
   return replaceTransaction(ctx, target, draft);
 }
 
@@ -123,8 +216,7 @@ export async function creditTransfer(
   if (!destination) throw new Error("Transfer is not pending");
   if (args.receivedOn < draft.occurredOn)
     throw new Error("Credit before transfer");
-  const destinationFee = minor(args.destinationFee ?? BigInt(0));
-  if (destinationFee < 0) throw new Error("Invalid destination fee");
+  const destinationFee = checkedFee(args.destinationFee);
   const lines = creditedLines({
     lines: draft.lines,
     destination,

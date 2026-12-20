@@ -13,7 +13,11 @@ const userId = v.id("users"),
   accountId = v.id("ledgerAccounts"),
   transactionId = v.id("ledgerTransactions");
 const account = { kind, key: text, currency: text };
-const external = { origin: text, externalId: text };
+const external = {
+  origin: text,
+  externalId: text,
+  side: v.optional(v.union(v.literal("sent"), v.literal("received"))),
+};
 const header = {
   occurredOn: text,
   occurredAt: text,
@@ -40,6 +44,7 @@ const scale = v.union(...[0, 1, 2, 3, 4, 5, 6, 7, 8].map((s) => v.literal(s)));
 export const accountFields = { name: text, currencies: v.array(text) };
 export const money = v.object({ currency: text, amount: v.int64() });
 const source = { accountId: v.id("accounts"), money };
+const fee = v.optional(v.union(money, v.null()));
 const metadata = {
   occurredOn: text,
   occurredAt: optional,
@@ -55,16 +60,17 @@ export const operation = v.union(
     ...source,
     kind: v.union(v.literal("expense"), v.literal("income")),
     countervalue: v.optional(money),
-    fee: v.optional(money),
+    fee,
   }),
   v.object({
     ...metadata,
     ...source,
-    kind: v.union(v.literal("transfer"), v.literal("withdrawal")),
+    kind: v.literal("transfer"),
+    destinationFee: v.optional(v.int64()),
     destinationId: v.id("accounts"),
     received: money,
     receivedOn: optional,
-    fee: v.optional(money),
+    fee,
   }),
   v.object({
     ...metadata,
@@ -72,9 +78,27 @@ export const operation = v.union(
     kind: v.literal("transfer"),
     destinationId: v.id("accounts"),
     receivedOn: v.null(),
-    fee: v.optional(money),
+    fee,
+  }),
+  v.object({
+    ...metadata,
+    ...source,
+    kind: v.literal("withdrawal"),
+    destinationId: v.id("accounts"),
+    received: money,
+    receivedOn: optional,
+    fee,
   }),
   v.object({ ...metadata, ...source, kind: v.literal("opening") }),
+);
+export const edit = v.union(
+  operation,
+  v.object({
+    kind: v.literal("details"),
+    note: v.optional(nullable),
+    comment: v.optional(nullable),
+    tags: metadata.tags,
+  }),
 );
 export const ledgerTables = {
   accounts: defineTable({
