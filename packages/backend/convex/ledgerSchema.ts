@@ -37,7 +37,52 @@ export const draft = v.object({
   externalRefs: v.array(v.object(external)),
 });
 const scale = v.union(...[0, 1, 2, 3, 4, 5, 6, 7, 8].map((s) => v.literal(s)));
+export const accountFields = { name: text, currencies: v.array(text) };
+export const money = v.object({ currency: text, amount: v.int64() });
+const source = { accountId: v.id("accounts"), money };
+const metadata = {
+  occurredOn: text,
+  occurredAt: optional,
+  note: optional,
+  comment: optional,
+  tags: v.optional(v.array(text)),
+  budgetMonth: optional,
+  isFixed: v.optional(v.boolean()),
+};
+export const operation = v.union(
+  v.object({
+    ...metadata,
+    ...source,
+    kind: v.union(v.literal("expense"), v.literal("income")),
+    countervalue: v.optional(money),
+    fee: v.optional(money),
+  }),
+  v.object({
+    ...metadata,
+    ...source,
+    kind: v.union(v.literal("transfer"), v.literal("withdrawal")),
+    destinationId: v.id("accounts"),
+    received: money,
+    receivedOn: optional,
+    fee: v.optional(money),
+  }),
+  v.object({
+    ...metadata,
+    ...source,
+    kind: v.literal("transfer"),
+    destinationId: v.id("accounts"),
+    receivedOn: v.null(),
+    fee: v.optional(money),
+  }),
+  v.object({ ...metadata, ...source, kind: v.literal("opening") }),
+);
 export const ledgerTables = {
+  accounts: defineTable({
+    userId,
+    version: v.optional(v.number()),
+    ...accountFields,
+    createdAt: v.number(),
+  }).index("by_user", ["userId"]),
   ledgerAccounts: defineTable({
     userId,
     ...account,
@@ -51,6 +96,7 @@ export const ledgerTables = {
     .index("by_user_identity", ["userId", "kind", "key", "currency"]),
   ledgerTransactions: defineTable({
     userId,
+    version: v.optional(v.number()),
     ...header,
     createdAt: v.number(),
     legacyId: optional,

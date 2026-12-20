@@ -14,11 +14,13 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { accountBalance } from "./ledgerRead";
 import { aggregate, stored } from "./amounts";
+import { initialVersion, nextVersion } from "./versions";
 
 const MAX_REVISION_BYTES = 1024 * 1024 - 128;
 
 type Writer = Pick<MutationCtx, "db"> & { user: Doc<"users"> };
 type Transaction = Id<"ledgerTransactions">;
+export type EditTarget = { id: Transaction; expectedVersion: number };
 async function resolve({ db, user }: Writer, ref: AccountRef) {
   const { currency, kind, key } = ref;
   const asset = getCurrency(currency).crypto
@@ -28,6 +30,15 @@ async function resolve({ db, user }: Writer, ref: AccountRef) {
         .unique()
     : null;
   scaleResolver(asset ? [asset] : [])(currency);
+  let name = systemAccountName(ref);
+  if (kind === "asset") {
+    const id = db.normalizeId("accounts", key);
+    const owner = id ? await db.get("accounts", id) : null;
+    if (!owner || owner.userId !== user._id) throw new Error("Unknown account");
+    if (owner.currencies.length && !owner.currencies.includes(currency))
+      throw new Error("Currency not allowed");
+    name = currency;
+  }
   const found = await db
     .query("ledgerAccounts")
     .withIndex("by_user_identity", (q) =>
@@ -39,7 +50,7 @@ async function resolve({ db, user }: Writer, ref: AccountRef) {
     )
     .unique();
   if (found) return found._id;
-  const name = systemAccountName(ref);
+
   if (!name) throw new Error("Unknown account or currency");
   return db.insert("ledgerAccounts", {
     ...ref,
@@ -67,6 +78,11 @@ async function validateDraft(
     (draft.budgetMonth != null && !validDay(draft.budgetMonth + "-01"))
   )
     throw new Error("Invalid date");
+  if (draft.transitDestination != null) {
+    const target = db.normalizeId("accounts", draft.transitDestination);
+    const owner = target ? await db.get("accounts", target) : null;
+    if (!owner || owner.userId !== user._id) throw new Error("Unknown account");
+  }
   const seen = new Set<string>();
   let unmatched = false;
   let existing: Transaction | undefined;
@@ -187,20 +203,22 @@ async function write(
   ctx: Writer,
   { lines, externalRefs, ...header }: LedgerDraft,
   deltas: Map<string, Delta>,
-  id?: Transaction,
+  replacement?: { id: Transaction; version: number },
 ) {
   const db = ctx.db,
     userId = ctx.user._id;
   const transactionId =
-    id ??
+    replacement?.id ??
     (await db.insert("ledgerTransactions", {
       ...header,
       userId,
+      version: initialVersion,
       createdAt: Date.now(),
     }));
-  if (id)
-    await db.patch("ledgerTransactions", id, {
+  if (replacement)
+    await db.patch("ledgerTransactions", transactionId, {
       ...header,
+      version: replacement.version,
       transitDestination: header.transitDestination ?? null,
     });
   const firstByMonth = new Map<string, number>();
@@ -258,14 +276,18 @@ async function revisionOf(ctx: Writer, transactionId: Transaction) {
   };
   return { revision, transaction, entries, refs };
 }
-async function archive(ctx: Writer, transactionId: Transaction) {
+async function archive(
+  ctx: Writer,
+  { id: transactionId, expectedVersion }: EditTarget,
+  deltas = new Map<string, Delta>(),
+) {
   const { db } = ctx;
   const { revision, transaction, entries, refs } = await revisionOf(
     ctx,
     transactionId,
   );
+  const version = nextVersion(transaction, expectedVersion);
   await db.insert("ledgerRevisions", revision);
-  const deltas = new Map<string, Delta>();
   for (const entry of entries) {
     accumulate(deltas, entry, -1);
     await db.delete("ledgerEntries", entry._id);
@@ -275,22 +297,36 @@ async function archive(ctx: Writer, transactionId: Transaction) {
     transaction.occurredOn,
     ...entries.map((e) => e.occurredOn),
   ]);
-  return deltas;
+  return { deltas, replacement: { id: transactionId, version } };
 }
 export async function postTransaction(ctx: Writer, draft: LedgerDraft) {
   return (await validateDraft(ctx, draft)) ?? write(ctx, draft, new Map());
 }
 export async function replaceTransaction(
   ctx: Writer,
-  id: Transaction,
+  target: EditTarget,
   draft: LedgerDraft,
 ) {
-  await validateDraft(ctx, draft, id);
-  const deltas = await archive(ctx, id);
-  return write(ctx, draft, deltas, id);
+  await validateDraft(ctx, draft, target.id);
+  const { deltas, replacement } = await archive(ctx, target);
+  return write(ctx, draft, deltas, replacement);
 }
-export async function deleteTransaction(ctx: Writer, id: Transaction) {
-  const deltas = await archive(ctx, id);
+export async function deleteTransaction(ctx: Writer, target: EditTarget) {
+  const { deltas } = await archive(ctx, target);
   await applyDeltas(ctx, deltas);
-  await ctx.db.delete("ledgerTransactions", id);
+  await ctx.db.delete("ledgerTransactions", target.id);
+}
+
+export async function mergeTransactions(
+  ctx: Writer,
+  keep: EditTarget,
+  other: EditTarget,
+  draft: LedgerDraft,
+) {
+  if (keep.id === other.id) throw new Error("Identical transactions");
+  const { deltas } = await archive(ctx, other);
+  await ctx.db.delete("ledgerTransactions", other.id);
+  await validateDraft(ctx, draft, keep.id);
+  const { replacement } = await archive(ctx, keep, deltas);
+  return write(ctx, draft, deltas, replacement);
 }

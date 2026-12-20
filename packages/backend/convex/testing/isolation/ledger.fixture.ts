@@ -1,26 +1,55 @@
 import { expect } from "vitest";
 import { api } from "../../_generated/api";
-import { seed, expense } from "../ledger.fixture";
+import { day } from "../ledger.fixture";
 import type { IsolationCases } from "../isolation.fixture";
 import type { Harness } from "../harness.fixture";
+const fields = { name: "Wise", currencies: [] };
 async function foreign(h: Harness) {
-  await seed(h);
-  return h.asBob.mutation(api.ledger.post, { draft: expense() });
+  const accountId = await h.asBob.mutation(api.ledger.createAccount, fields);
+  const operation = {
+    kind: "expense" as const,
+    accountId,
+    occurredOn: day,
+    money: { currency: "USD", amount: 100n },
+  };
+  const id = await h.asBob.mutation(api.ledger.post, { operation });
+  return { id, operation };
 }
 export const isolationCases: IsolationCases = {
-  "ledger:post": async (h) => {
+  "ledger:createAccount": async (h) => {
+    await h.asBob.mutation(api.ledger.createAccount, fields);
+    expect(await h.asAlice.query(api.ledger.accounts, {})).toEqual([]);
+  },
+  "ledger:updateAccount": async (h) => {
+    const id = await h.asBob.mutation(api.ledger.createAccount, fields);
+    await expect(
+      h.asAlice.mutation(api.ledger.updateAccount, {
+        ...fields,
+        name: "changed",
+        expectedVersion: 1,
+        id,
+      }),
+    ).rejects.toThrow();
+  },
+  "ledger:accounts": async (h) => {
     await foreign(h);
-    expect(await h.asAlice.query(api.ledger.balances, {})).toEqual([]);
+    expect(await h.asAlice.query(api.ledger.accounts, {})).toEqual([]);
+  },
+  "ledger:post": async (h) => {
+    const { operation } = await foreign(h);
+    await expect(
+      h.asAlice.mutation(api.ledger.post, { operation }),
+    ).rejects.toThrow("Unknown account");
   },
   "ledger:balances": async (h) => {
-    await seed(h);
+    await foreign(h);
     expect(await h.asAlice.query(api.ledger.balances, {})).toEqual([]);
   },
   "ledger:month": async (h) => {
     await foreign(h);
     expect(
       await h.asAlice.query(api.ledger.month, { month: "2026-01" }),
-    ).toEqual({ movements: [], nextCursor: null });
+    ).toEqual({ accounts: [], movements: [], nextCursor: null });
   },
   "ledger:monthTotals": async (h) => {
     await foreign(h);
@@ -28,16 +57,62 @@ export const isolationCases: IsolationCases = {
       await h.asAlice.query(api.ledger.monthTotals, { month: "2026-01" }),
     ).toEqual([]);
   },
-  "ledger:replace": async (h) => {
-    const id = await foreign(h);
+  "ledger:transferSuggestions": async (h) => {
+    const { id } = await foreign(h);
     await expect(
-      h.asAlice.mutation(api.ledger.replace, { id, draft: expense() }),
+      h.asAlice.query(api.ledger.transferSuggestions, { id }),
+    ).rejects.toThrow("Unknown transaction");
+  },
+  "ledger:confirmTransfer": async (h) => {
+    await foreign(h);
+    const { movements } = await h.asBob.query(api.ledger.month, {
+      month: "2026-01",
+    });
+    const [sent, received] = movements[0].entries;
+    await expect(
+      h.asAlice.mutation(api.ledger.confirmTransfer, {
+        sentEntryId: sent.id,
+        receivedEntryId: received.id,
+      }),
+    ).rejects.toThrow("Not found");
+  },
+  "ledger:creditTransfer": async (h) => {
+    const { operation } = await foreign(h);
+    const destinationId = await h.asBob.mutation(
+      api.ledger.createAccount,
+      fields,
+    );
+    const id = await h.asBob.mutation(api.ledger.post, {
+      operation: {
+        ...operation,
+        kind: "transfer",
+        destinationId,
+        receivedOn: null,
+      },
+    });
+    await expect(
+      h.asAlice.mutation(api.ledger.creditTransfer, {
+        id,
+        expectedVersion: 1,
+        received: operation.money,
+        receivedOn: day,
+      }),
+    ).rejects.toThrow("Unknown transaction");
+  },
+  "ledger:replace": async (h) => {
+    const { id, operation } = await foreign(h);
+    await expect(
+      h.asAlice.mutation(api.ledger.replace, {
+        id,
+        expectedVersion: 1,
+        operation,
+      }),
     ).rejects.toThrow("Unknown transaction");
   },
   "ledger:remove": async (h) => {
-    const id = await foreign(h);
-    await expect(h.asAlice.mutation(api.ledger.remove, { id })).rejects.toThrow(
-      "Unknown transaction",
-    );
+    const { id } = await foreign(h);
+    await expect(
+      h.asAlice.mutation(api.ledger.remove, { id, expectedVersion: 1 }),
+    ).rejects.toThrow("Unknown transaction");
   },
 };

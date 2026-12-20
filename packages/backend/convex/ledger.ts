@@ -1,25 +1,57 @@
 import { v } from "convex/values";
 import { userMutation, userQuery } from "./functions";
-import { draft } from "./ledgerSchema";
-import { decode } from "./model/amounts";
+import { operation, accountFields, money } from "./ledgerSchema";
 import {
-  deleteTransaction,
-  postTransaction,
-  replaceTransaction,
-} from "./model/ledgerWrite";
+  buildDraft,
+  editOperation,
+  creditTransfer as credit,
+} from "./model/operations";
+import {
+  createAccount as create,
+  updateAccount as update,
+  listAccounts,
+} from "./model/accounts";
+import { deleteTransaction, postTransaction } from "./model/ledgerWrite";
 import { readBalances, readMonth, totalsIn } from "./model/ledgerRead";
+import {
+  transferSuggestions as suggestions,
+  confirmTransfer as confirm,
+} from "./model/transferPairs";
 const id = v.id("ledgerTransactions");
+const target = { id, expectedVersion: v.number() };
+const rates = v.optional(v.record(v.string(), v.number()));
+export const transferSuggestions = userQuery({
+  args: { id, rates, cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: suggestions,
+});
+export const confirmTransfer = userMutation({
+  args: {
+    sentEntryId: v.id("ledgerEntries"),
+    receivedEntryId: v.id("ledgerEntries"),
+    rates,
+  },
+  handler: confirm,
+});
 export const post = userMutation({
-  args: { draft },
-  handler: (ctx, args) => postTransaction(ctx, decode(args.draft)),
+  args: { operation },
+  handler: (ctx, args) => postTransaction(ctx, buildDraft(args.operation)),
+});
+export const creditTransfer = userMutation({
+  args: {
+    ...target,
+    received: money,
+    receivedOn: v.string(),
+    destinationFee: v.optional(v.int64()),
+  },
+  handler: credit,
 });
 export const replace = userMutation({
-  args: { id, draft },
-  handler: (ctx, args) => replaceTransaction(ctx, args.id, decode(args.draft)),
+  args: { ...target, operation },
+  handler: editOperation,
 });
 export const remove = userMutation({
-  args: { id },
-  handler: (ctx, args) => deleteTransaction(ctx, args.id),
+  args: target,
+  handler: deleteTransaction,
 });
 export const month = userQuery({
   args: {
@@ -36,4 +68,17 @@ export const monthTotals = userQuery({
 export const balances = userQuery({
   args: {},
   handler: (ctx) => readBalances(ctx.db, ctx.user._id),
+});
+
+export const createAccount = userMutation({
+  args: accountFields,
+  handler: create,
+});
+export const updateAccount = userMutation({
+  args: { id: v.id("accounts"), expectedVersion: v.number(), ...accountFields },
+  handler: update,
+});
+export const accounts = userQuery({
+  args: {},
+  handler: (ctx) => listAccounts(ctx),
 });

@@ -12,14 +12,18 @@ import type * as crons from "../crons.js";
 import type * as functions from "../functions.js";
 import type * as ledger from "../ledger.js";
 import type * as ledgerSchema from "../ledgerSchema.js";
+import type * as model_accounts from "../model/accounts.js";
 import type * as model_amounts from "../model/amounts.js";
 import type * as model_ledgerRead from "../model/ledgerRead.js";
 import type * as model_ledgerWrite from "../model/ledgerWrite.js";
+import type * as model_operations from "../model/operations.js";
 import type * as model_ownership from "../model/ownership.js";
 import type * as model_reconcile from "../model/reconcile.js";
 import type * as model_rowRules from "../model/rowRules.js";
 import type * as model_scopedDb from "../model/scopedDb.js";
+import type * as model_transferPairs from "../model/transferPairs.js";
 import type * as model_users from "../model/users.js";
+import type * as model_versions from "../model/versions.js";
 import type * as users from "../users.js";
 
 import type {
@@ -33,14 +37,18 @@ declare const fullApi: ApiFromModules<{
   functions: typeof functions;
   ledger: typeof ledger;
   ledgerSchema: typeof ledgerSchema;
+  "model/accounts": typeof model_accounts;
   "model/amounts": typeof model_amounts;
   "model/ledgerRead": typeof model_ledgerRead;
   "model/ledgerWrite": typeof model_ledgerWrite;
+  "model/operations": typeof model_operations;
   "model/ownership": typeof model_ownership;
   "model/reconcile": typeof model_reconcile;
   "model/rowRules": typeof model_rowRules;
   "model/scopedDb": typeof model_scopedDb;
+  "model/transferPairs": typeof model_transferPairs;
   "model/users": typeof model_users;
+  "model/versions": typeof model_versions;
   users: typeof users;
 }>;
 

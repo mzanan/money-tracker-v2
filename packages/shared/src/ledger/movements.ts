@@ -7,6 +7,7 @@ import type {
   Movement,
   MovementExternalRef,
   MovementLine,
+  MovementLeg,
   MovementType,
   SimpleFlow,
 } from "./ledger";
@@ -17,13 +18,13 @@ import type {
 } from "./constants";
 
 export interface MovementSourceRows {
-  transactions: ReadonlyArray<LedgerTransaction>;
+  transactions: ReadonlyArray<LedgerTransaction & { leg?: MovementLeg | null }>;
   entries: ReadonlyArray<LedgerEntry>;
   accounts: ReadonlyArray<LedgerAccount>;
   externalIds: ReadonlyArray<{
-    transaction_id: string;
+    transactionId: string;
     origin: string;
-    external_id: string;
+    externalId: string;
   }>;
 }
 
@@ -51,9 +52,9 @@ export function buildRawMovements(
   const accountsById = new Map(rows.accounts.map((a) => [a.id, a]));
   const linesByTx = new Map<string, MovementLine[]>();
   for (const entry of rows.entries) {
-    const account = accountsById.get(entry.account_id);
+    const account = accountsById.get(entry.accountId);
     if (!account) continue;
-    const lines = linesByTx.get(entry.transaction_id) ?? [];
+    const lines = linesByTx.get(entry.transactionId) ?? [];
     lines.push({
       id: entry.id,
       accountId: account.id,
@@ -62,32 +63,37 @@ export function buildRawMovements(
       currency: account.currency,
       amount: fromMinor(entry.amount, scaleOf(account.currency)),
       role: entry.role,
-      occurredOn: entry.occurred_on,
-      legacyTxId: entry.legacy_tx_id,
+      occurredOn: entry.occurredOn,
+      legacyTxId: entry.legacyTxId,
     });
-    linesByTx.set(entry.transaction_id, lines);
+    linesByTx.set(entry.transactionId, lines);
   }
   const refsByTx = new Map<string, MovementExternalRef[]>();
   for (const ref of rows.externalIds) {
-    const refs = refsByTx.get(ref.transaction_id) ?? [];
-    refs.push({ origin: ref.origin, externalId: ref.external_id });
-    refsByTx.set(ref.transaction_id, refs);
+    const refs = refsByTx.get(ref.transactionId) ?? [];
+    refs.push({ origin: ref.origin, externalId: ref.externalId });
+    refsByTx.set(ref.transactionId, refs);
   }
   return rows.transactions.map((tx) => ({
-    id: tx.id,
-    occurredOn: tx.occurred_on,
-    occurredAt: tx.occurred_at,
-    budgetMonth: tx.budget_month,
+    id: tx.leg ? legId(tx.id, tx.occurredOn) : tx.id,
+    version: tx.version,
+    occurredOn: tx.occurredOn,
+    occurredAt: tx.occurredAt,
+    budgetMonth: tx.budgetMonth,
     note: tx.note,
     comment: tx.comment,
     tags: tx.tags,
-    recurringId: tx.recurring_id,
-    isFixed: tx.is_fixed,
-    transitDestination: tx.transit_destination,
+    recurringId: tx.recurringId,
+    isFixed: tx.isFixed,
+    transitDestination: tx.transitDestination,
     externalRefs: refsByTx.get(tx.id) ?? [],
     lines: linesByTx.get(tx.id) ?? [],
-    leg: null,
+    leg: tx.leg ?? null,
   }));
+}
+
+function legId(id: string, day: string) {
+  return `${id}:${day}`;
 }
 
 export function splitLegsByDate(movement: Movement): Movement[] {
@@ -110,7 +116,7 @@ export function splitLegsByDate(movement: Movement): Movement[] {
     );
     return {
       ...movement,
-      id: `${movement.id}:${date}`,
+      id: legId(movement.id, date),
       occurredOn: date,
       budgetMonth:
         movement.budgetMonth === date.slice(0, 7) ? null : movement.budgetMonth,
@@ -288,6 +294,7 @@ export function transitLines(movement: Movement): MovementLine[] {
 
 export interface PendingTransfer {
   id: string;
+  version: number;
   from: string;
   to: string;
   amount: number;
@@ -303,6 +310,7 @@ export function pendingTransfer(movement: Movement): PendingTransfer | null {
   if (!line || !from || !movement.transitDestination) return null;
   return {
     id: ledgerTransactionId(movement),
+    version: movement.version,
     from: from.key,
     to: movement.transitDestination,
     amount: line.amount,
@@ -325,9 +333,13 @@ export function fullMovement(
 ): Movement {
   const id = ledgerTransactionId(movement);
   const parts = movements.filter(
-    (candidate) => ledgerTransactionId(candidate) === id,
+    (candidate) =>
+      ledgerTransactionId(candidate) === id &&
+      candidate.version === movement.version,
   );
-  if (parts.length === 0) return movement;
+  if (!movement.leg) return movement;
+  const directions = new Set(parts.map((part) => part.leg?.direction));
+  if (!directions.has("sent") || !directions.has("received")) return movement;
   const lines = new Map<string, MovementLine>();
   for (const part of parts) {
     for (const line of part.lines) lines.set(line.id, line);

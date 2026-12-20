@@ -26,9 +26,10 @@ Shared (`packages/shared/src/ledger/`):
 Backend (`packages/backend/convex`):
 
 2. `schema.ts`:
+   - `accounts`: visible account with stable ID, owner, editable name, allowed currencies, `version` and creation time. An empty list allows every supported currency. No count limit. Index by owner.
    - `ledgerAccounts`: `userId`, `kind` (asset, expense, income, bridge, pending, transit, equity), `key`, `institution` optional, `name`, `currency`, `purpose` optional, `expectedOn` optional, `createdAt`. Indexes `by_user`, `by_user_identity` (`userId`, `kind`, `key`, `currency`).
-   - `ledgerTransactions`: `userId`, `occurredOn` (ISO day), `occurredAt`, `note`, `comment`, `tags`, `recurringId` optional, `isFixed` optional, `budgetMonth` optional, `transitDestination` optional, `createdAt`, `legacyId` optional. Indexes `by_user_day` (`userId`, `occurredOn`), `by_user_legacy`.
-   - `ledgerEntries`: `userId`, `transactionId`, `accountId`, `currency`, `role` (amount, fee, spread, withdrawal), `amount` as `v.int64()`, `occurredOn`. Indexes `by_transaction`, `by_user_account_day` (`userId`, `accountId`, `occurredOn`).
+   - `ledgerTransactions`: `userId`, `version`, `occurredOn` (ISO day), `occurredAt`, `note`, `comment`, `tags`, `recurringId` optional, `isFixed` optional, `budgetMonth` optional, `transitDestination` optional, `createdAt`, `legacyId` optional. Indexes `by_user_day` (`userId`, `occurredOn`), `by_user_legacy`.
+   - `ledgerEntries`: `userId`, `transactionId`, `accountId`, `currency`, `role` (amount, fee, spread, withdrawal), `amount` as `v.int64()`, `occurredOn`. Nullable `movementMonth` marks one entry per transaction per month. Indexes include `by_user_movement_month`, `by_transaction`, `by_user_account_day` (`userId`, `accountId`, `occurredOn`).
    - `ledgerExternalIds`: `userId`, `origin`, `externalId`, `transactionId`. Indexes `by_user_origin_external` (`userId`, `origin`, `externalId`), `by_transaction`.
    - `ledgerRevisions`: `userId`, `transactionId`, `snapshot`, `createdAt`. Index `by_transaction`.
    - `accountMonthTotals`: `userId`, `accountId`, `currency`, `month` (`YYYY-MM`), `sum` as `v.int64()`, `count`. Index `by_user_account_month` (`userId`, `accountId`, `month`), `by_user_month` (`userId`, `month`).
@@ -36,21 +37,31 @@ Backend (`packages/backend/convex`):
    - `reconcileFindings`: `userId`, `month` optional, `check`, `detail`, `foundAt`, `resolvedAt` optional. Index `by_user`.
    - `cryptoAssets`: `code`, `name`, `scale` (0 to 8). No owner; system builders only.
    - Amounts cross the Convex boundary as `bigint` and are converted to and from `number` in one module, `model/amounts.ts`, which throws when a value is outside the safe integer range.
-3. `model/ledgerWrite.ts`, the only code that inserts, patches or deletes ledger rows. Three functions taking the user and a `LedgerDraft` from the shared library: `postTransaction`, `replaceTransaction`, `deleteTransaction`. In one mutation each one:
+3. `model/ledgerWrite.ts` owns the transaction write path. `postTransaction`, `replaceTransaction`, `mergeTransactions` and `deleteTransaction` apply the relevant checks and updates in one mutation:
    - runs `postingError` (at least two entries, valid days, non-zero whole amounts, valid roles, zero sum per currency);
-   - resolves every account ref to an account owned by the user whose currency equals the entry currency, creating system accounts (bridge, uncategorized, transit) on demand exactly as the legacy `scope.ts` does; a ref to another user's account or a currency mismatch throws;
+   - verifies ownership of each visible account and any explicit currency restriction. Use its ID as the asset key. Find or create the asset by owner, kind, key and currency in the same mutation. Reuse it across retries and concurrent writes. Create system accounts on demand.
    - rejects a duplicate `(origin, externalId)` for the user with an index lookup, and returns the existing transaction id so callers can be idempotent;
-   - on replace and delete, writes a `ledgerRevisions` snapshot of the previous state first;
+   - archives the original state before replacing or deleting a transaction, including both originals when merging a pair,
    - updates `accountMonthTotals` by the delta of each entry (decrement the old month and account, increment the new);
    - upserts a `reconcileMarks` row for the user and each month touched.
 4. ESLint rule: `ctx.db.insert`, `patch`, `replace` and `delete` on the ledger tables and on `accountMonthTotals` are allowed only in `model/ledgerWrite.ts` and `model/reconcile.ts` (a `no-restricted-syntax` selector on the table name literal; if a selector cannot express it, enforce it with a test that greps the `convex/` sources and fails on any other writer).
-5. `ledger.ts`: public `userMutation`s `post`, `replace`, `remove` that validate their arguments with Convex validators and call the model. Public `userQuery`s: `balances` (all asset accounts, from `accountMonthTotals` only) and `month` (movements of one month through `by_user_day`, plus that month's totals). No query reads the whole ledger.
+5. `ledger.ts` exposes user-scoped functions:
+   - `createAccount`, `updateAccount` and `accounts` manage visible accounts. Test renaming, a fourth currency, concurrent first use, and readable history after restricting currencies.
+   - `post` and `replace` accept an expense, income, opening balance, transfer or withdrawal with positive integer minor units. Convex builds the draft with shared functions. Edits preserve external references. Clients cannot supply entries.
+   - Account and movement reads always return a `version`. New rows start at 1. Read a missing version as 1 for existing rows. Both sides of a transfer share the transaction version. Combine them only when the ID and version match and both sides are present.
+   - `replace`, `remove`, `creditTransfer` and `updateAccount` require the ID and `expectedVersion`. Compare after ownership checks and increment on every successful update. A mismatch returns `STALE_VERSION` without changing balances, entries or history. Clients must retain the version read when opening the form and reload the record on conflict before accepting another edit. Never retry a stale payload with a newer version automatically.
+   - `balances` returns asset balances by visible account ID and currency from assets and monthly totals. `month` pages eight transactions via `by_user_movement_month`. It loads both sides by transaction ID before projecting the requested month. A cross-month leg carries the original ID, endpoints, direction, type and its own date. Read `monthTotals` separately.
+   - An explicit `receivedOn: null` with no received amount posts a transfer in transit. The destination must belong to the user. Use `creditTransfer` to confirm receipt with the actual date, net amount and optional destination fee. The credit replaces the transit line under the same ID. A completed transfer with an amount and no date defaults to same-day receipt.
+   - `transferSuggestions` compares simple imported expenses and income on different accounts. Use `shared/ledger/transferPairs` for the two-day window and amount comparison. Same-currency principal amounts must match exactly. For different currencies use supplied reference rates with up to 5% relative difference. Missing rates produce no FX suggestion. Reference rates only screen candidates. They never set a posted amount.
+   - `confirmTransfer` requires explicit selection of both current entry IDs. Recheck ownership and compatibility, archive both originals and combine them atomically under the debit transaction ID. Increment its version. Replacing either original invalidates the selected entry IDs. Preserve fees and both import references. The import pipeline and confirmation UI belong to specs 09 and 10.
 6. `model/reconcile.ts` and `crons.ts`:
    - Incremental run every hour: take up to 50 `reconcileMarks` ordered by `markedAt`, and for each user and month check that (a) every transaction of the month sums to zero per currency, (b) every entry references an existing transaction and an account of the same user and currency, (c) `accountMonthTotals` for that month equals the sum and count of the entries. A mismatch writes a `reconcileFindings` row and, for (c) only, repairs the total from the entries. The mark is deleted when its month is clean.
    - Full sweep weekly: every user, month by month, paginated with `ctx.scheduler.runAfter` so no single mutation crosses the limits above.
    - The reconciler never edits transactions or entries. It reports.
 7. Isolation cases for every public function in `ledger.ts` (the suite from spec 02 fails without them).
-8. Tests in `ledgerWrite.test.ts` and `reconcile.test.ts` (convex-test), on realistic and edge data, not only one happy row:
+8. Tests in `operations.test.ts`, `versioning.test.ts`, `ledgerWrite.test.ts`, `ledgerRead.test.ts`, `transfers.test.ts`, `transferPairs.test.ts` and `reconcile.test.ts` (convex-test) cover realistic and edge data:
+   - concurrent edits from the same version, stale deletes and account updates, changed pending destinations, mixed monthly versions, and older rows without a stored version,
+   - cross-month classification and fee dates, pending transfers, duplicate credit, ambiguous import candidates, stale confirmation, rollback and reimport after linking,
    - an expense, an income, a same-currency transfer, a cross-currency expense with bridge accounts, a withdrawal with a fee;
    - USDT at scale 6, VND at scale 0, an amount at the safe integer limit, an amount beyond it (rejected);
    - an unbalanced draft, a one-entry draft, a zero amount, an invalid day (all rejected, nothing written);

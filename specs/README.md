@@ -48,14 +48,28 @@ Versions it runs (verified 2026-12-17): `convex` ~1.52.0 (upgraded 2026-12-18), 
 - Secrets: Infisical project `personal`, folder `/money-tracker-v2`, envs `dev` and `prod`. Commit `.infisical.json` only. Server secrets are set on the Convex deployment (`npx convex env set`), Next.js public values in `.env.local`.
 - Test data: never import production data into a dev deployment. The e2e suite signs in as the Clerk dev test user `e2e+clerk_test@example.com`, which owns one `users` row on `dev/matias`.
 
+## Data architecture review of specs 01–03
+
+One visible account can hold any number of supported currencies. Each currency has its own internal asset account and balance. A user who adds EUR to Wise keeps the same Wise account and USD history. Currency restrictions apply only when the user explicitly sets them. Past transactions can suggest currencies but never restrict them.
+
+| Spec | Verified in the implementation | Reuse in later specs |
+| --- | --- | --- |
+| 01 Workspace | Web and backend share pure TypeScript through the workspace. Ledger types are independent of PostgreSQL row names. | Keep storage adapters at the boundary. Extract client hooks when multiple clients need them. |
+| 02 Identity | Clerk identifies the user. Convex checks ownership, including both sides of transfers. Two-user tests cover public functions. | Reuse the user-scoped builders and isolation suite. |
+| 03 Ledger | Convex builds entries from operations. The writer creates each asset on first use using the visible account ID and currency. | Extend account metadata in 04. Group balances by account ID and currency in 05. Use the writer for imports so monthly indexes stay correct. Web and mobile must submit the version read when an edit began and reload on conflict. |
+
+Renaming an account preserves its ID. Restricting future currencies keeps existing balances and movements readable. Before loading older data, map asset keys to visible account IDs and check the movement month markers. Keep actual debits separate from market rates. Capturing a missing debit remains open.
+
+For each later spec record the data owner, read and write operations, server checks, reuse across web and mobile, and tests. Name the shared module to reuse or build, or explain why the logic belongs only in the backend.
+
 ## Queue
 
 | #   | Spec                                     | Scope                                                                                    | Depends on | Status           |
 | --- | ---------------------------------------- | ---------------------------------------------------------------------------------------- | ---------- | ---------------- |
 | 01  | `01-workspace.md`                        | Repo, pnpm workspace, Turborepo, lint, empty packages, CI checks                         | none       | done (`a6cd5ad`) |
 | 02  | `02-auth-isolation.md`                   | Convex project, Clerk, `users` table, function builders, ESLint ban, two-user suite      | 01         | done (`f724a41`) |
-| 03  | `03-ledger-core.md`                      | Ledger schema, single write function, totals, revisions, incremental reconciler          | 02         | written          |
-| 04  | accounts, settings, reminders, locations | Schema and functions for the non-ledger tables                                           | 03         | not written      |
+| 03  | `03-ledger-core.md`                      | Ledger schema, single write function, totals, revisions, incremental reconciler          | 02         | local, changed   |
+| 04  | account details, settings, reminders, locations | Schema and functions for the non-ledger tables                                           | 03         | not written      |
 | 05  | screen queries                           | One query per screen (home, month, dashboard, account), built on the totals table        | 03, 04     | not written      |
 | 06  | legacy import                            | Read-only reader on Neon, upserts by `legacyId`, balance parity per account and currency | 03, 04     | not written      |
 | 07  | backups                                  | Daily encrypted `npx convex export` from GitHub Actions, restore rehearsal               | 02         | not written      |

@@ -27,6 +27,7 @@ function movement(lines: MovementLine[]): Movement {
   id += 1;
   return {
     id: String(id),
+    version: 1,
     occurredOn: "2026-12-01",
     occurredAt: "2026-12-01T00:00:00Z",
     budgetMonth: null,

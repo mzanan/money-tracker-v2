@@ -38,24 +38,25 @@ export interface LedgerAccount {
 }
 export interface LedgerEntry {
   id: string;
-  account_id: string;
-  transaction_id: string;
+  accountId: string;
+  transactionId: string;
   amount: number;
   role: LedgerEntryRole;
-  occurred_on: string;
-  legacy_tx_id: string | null;
+  occurredOn: string;
+  legacyTxId: string | null;
 }
 export interface LedgerTransaction {
   id: string;
-  occurred_on: string;
-  occurred_at: string;
-  budget_month: string | null;
+  version: number;
+  occurredOn: string;
+  occurredAt: string;
+  budgetMonth: string | null;
   note: string | null;
   comment: string | null;
   tags: string[];
-  recurring_id: string | null;
-  is_fixed: boolean | null;
-  transit_destination: string | null;
+  recurringId: string | null;
+  isFixed: boolean | null;
+  transitDestination: string | null;
 }
 export interface CandidateMatch {
   id: string;

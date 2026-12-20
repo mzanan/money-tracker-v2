@@ -1,7 +1,15 @@
+import {
+  buildRawMovements,
+  splitLegsByDate,
+} from "@money-tracker/shared/ledger/movements";
+import { storageScale } from "@money-tracker/shared/ledger/currencies";
+import type { MovementLeg } from "@money-tracker/shared/ledger/ledger";
+import type { LedgerDraft } from "@money-tracker/shared/ledger/posting";
 import { validDay } from "@money-tracker/shared/ledger/posting";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
-import { aggregate } from "./amounts";
+import { aggregate, minor } from "./amounts";
+import { currentVersion } from "./versions";
 type Db = QueryCtx["db"];
 function checkMonth(month: string) {
   if (!validDay(month + "-01")) throw new Error("Invalid month");
@@ -46,10 +54,201 @@ export async function readBalances(db: Db, userId: Id<"users">) {
   return Promise.all(
     accounts.map(async (account) => {
       const balance = await accountBalance(db, userId, account._id);
-      return { account, balance };
+      const accountId = db.normalizeId("accounts", account.key);
+      if (!accountId) throw new Error("Asset without a visible account");
+      return {
+        accountId,
+        ledgerAccountId: account._id,
+        currency: account.currency,
+        balance,
+      };
     }),
   );
 }
+type Tx = Id<"ledgerTransactions">;
+type TransactionSource = Tx | Doc<"ledgerTransactions">;
+async function loadEntries(db: Db, id: Tx, first?: Doc<"ledgerEntries">) {
+  if (!first?.movementMonth)
+    return db
+      .query("ledgerEntries")
+      .withIndex("by_transaction", (q) => q.eq("transactionId", id))
+      .collect();
+  const month = first.movementMonth;
+  const [earlier, later] = await Promise.all([
+    db
+      .query("ledgerEntries")
+      .withIndex("by_transaction_remaining", (q) =>
+        q.eq("transactionId", id).lt("movementMonth", month),
+      )
+      .collect(),
+    db
+      .query("ledgerEntries")
+      .withIndex("by_transaction_remaining", (q) =>
+        q.eq("transactionId", id).gt("movementMonth", month),
+      )
+      .collect(),
+  ]);
+  return [first, ...earlier, ...later];
+}
+
+async function readRecord(
+  db: Db,
+  userId: Id<"users">,
+  source: TransactionSource,
+  first?: Doc<"ledgerEntries">,
+) {
+  const transaction =
+    typeof source === "string"
+      ? await db.get("ledgerTransactions", source)
+      : source;
+  if (!transaction || transaction.userId !== userId)
+    throw new Error("Unknown transaction");
+  const id = transaction._id;
+  const [entries, refs] = await Promise.all([
+    loadEntries(db, id, first),
+    db
+      .query("ledgerExternalIds")
+      .withIndex("by_transaction", (q) => q.eq("transactionId", id))
+      .collect(),
+  ]);
+  if (!entries.length) throw new Error("Missing entries");
+  if (
+    entries.some((e) => e.userId !== userId) ||
+    refs.some((r) => r.userId !== userId)
+  )
+    throw new Error("Invalid transaction ownership");
+  return {
+    transaction: {
+      id,
+      version: currentVersion(transaction),
+      occurredOn: transaction.occurredOn,
+      occurredAt: transaction.occurredAt,
+      note: transaction.note,
+      comment: transaction.comment,
+      tags: transaction.tags,
+      recurringId: transaction.recurringId,
+      isFixed: transaction.isFixed,
+      budgetMonth: transaction.budgetMonth,
+      transitDestination: transaction.transitDestination ?? null,
+    },
+    entries: entries.map(
+      ({
+        _id: id,
+        accountId,
+        transactionId,
+        amount,
+        currency,
+        role,
+        occurredOn,
+        legacyTxId,
+      }) => ({
+        id,
+        accountId,
+        transactionId,
+        amount,
+        currency,
+        role,
+        occurredOn,
+        legacyTxId,
+      }),
+    ),
+    externalRefs: refs.map(({ transactionId, origin, externalId }) => ({
+      transactionId,
+      origin,
+      externalId,
+    })),
+  };
+}
+type RecordRows = Awaited<ReturnType<typeof readRecord>>;
+
+async function accountsFor(db: Db, userId: Id<"users">, records: RecordRows[]) {
+  const ids = new Set(
+    records.flatMap((r) => r.entries.map((e) => e.accountId)),
+  );
+  return Promise.all(
+    [...ids].map(async (id) => {
+      const account = await db.get("ledgerAccounts", id);
+      if (!account || account.userId !== userId)
+        throw new Error("Missing account");
+      return {
+        id,
+        kind: account.kind,
+        key: account.key,
+        currency: account.currency,
+      };
+    }),
+  );
+}
+
+export async function readDraft(
+  db: Db,
+  userId: Id<"users">,
+  source: TransactionSource,
+) {
+  const row = await readRecord(db, userId, source);
+  const accounts = await accountsFor(db, userId, [row]);
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const { id: transactionId, version, ...header } = row.transaction;
+  const draft: LedgerDraft = {
+    ...header,
+    externalRefs: row.externalRefs.map(({ origin, externalId }) => ({
+      origin,
+      externalId,
+    })),
+    lines: row.entries.map(
+      ({ accountId, currency, amount, role, occurredOn, legacyTxId }) => {
+        const account = byId.get(accountId);
+        if (!account || account.currency !== currency)
+          throw new Error("Invalid ledger account");
+        return {
+          account: { kind: account.kind, key: account.key, currency },
+          amount: minor(amount),
+          role,
+          occurredOn,
+          legacyTxId,
+        };
+      },
+    ),
+  };
+  return {
+    id: transactionId,
+    expectedVersion: version,
+    draft,
+    entryId: row.entries[0].id,
+  };
+}
+
+function monthPart(
+  row: RecordRows,
+  month: string,
+  accounts: Awaited<ReturnType<typeof accountsFor>>,
+) {
+  const entries = row.entries.filter((e) => e.occurredOn.slice(0, 7) === month);
+  let leg: MovementLeg | null = null;
+  let { occurredOn, budgetMonth } = row.transaction;
+  if (entries.length !== row.entries.length) {
+    const [full] = buildRawMovements(
+      {
+        transactions: [row.transaction],
+        accounts,
+        entries: row.entries.map((e) => ({ ...e, amount: minor(e.amount) })),
+        externalIds: row.externalRefs,
+      },
+      storageScale,
+    );
+    const part = splitLegsByDate(full).find(
+      (m) => m.occurredOn.slice(0, 7) === month,
+    );
+    if (part?.leg) ({ leg, occurredOn, budgetMonth } = part);
+  }
+  return {
+    ...row,
+    entries,
+    occurredOn: entries[0].occurredOn,
+    transaction: { ...row.transaction, leg, occurredOn, budgetMonth },
+  };
+}
+
 export async function readMonth(
   db: Db,
   userId: Id<"users">,
@@ -63,37 +262,15 @@ export async function readMonth(
       q.eq("userId", userId).eq("movementMonth", month),
     )
     .paginate({ cursor, numItems: 8 });
-  const movements = await Promise.all(
-    page.page.map(async (first) => {
-      const transaction = await db.get(
-        "ledgerTransactions",
-        first.transactionId,
-      );
-      if (!transaction || transaction.userId !== userId)
-        throw new Error("Missing transaction");
-      const remaining = await db
-        .query("ledgerEntries")
-        .withIndex("by_transaction_remaining", (q) =>
-          q
-            .eq("transactionId", transaction._id)
-            .eq("movementMonth", null)
-            .gte("occurredOn", month + "-01")
-            .lte("occurredOn", month + "-31"),
-        )
-        .collect();
-      const externalRefs = await db
-        .query("ledgerExternalIds")
-        .withIndex("by_transaction", (q) =>
-          q.eq("transactionId", transaction._id),
-        )
-        .collect();
-      return {
-        transaction,
-        occurredOn: first.occurredOn,
-        entries: [first, ...remaining],
-        externalRefs,
-      };
-    }),
+  const records = await Promise.all(
+    page.page.map((first) =>
+      readRecord(db, userId, first.transactionId, first),
+    ),
   );
-  return { movements, nextCursor: page.isDone ? null : page.continueCursor };
+  const accounts = await accountsFor(db, userId, records);
+  return {
+    accounts,
+    movements: records.map((r) => monthPart(r, month, accounts)),
+    nextCursor: page.isDone ? null : page.continueCursor,
+  };
 }

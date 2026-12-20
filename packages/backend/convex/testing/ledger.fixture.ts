@@ -2,10 +2,25 @@ import {
   emptyDraft,
   type PostingLine,
 } from "@money-tracker/shared/ledger/posting";
+import { makeFunctionReference } from "convex/server";
+import type { Infer } from "convex/values";
+import type { draft } from "../ledgerSchema";
+import type { Id } from "../_generated/dataModel";
 import { flowLines } from "@money-tracker/shared/ledger/builders";
 import { storageScale } from "@money-tracker/shared/ledger/currencies";
 import type { Harness } from "./harness.fixture";
+import type { EditTarget } from "../model/ledgerWrite";
 import { stored } from "../model/amounts";
+type Args = { draft: Infer<typeof draft> };
+type Tx = Id<"ledgerTransactions">;
+export const raw = {
+  post: makeFunctionReference<"mutation", Args, Tx>(
+    "testing/rawLedger.fixture:post",
+  ),
+  replace: makeFunctionReference<"mutation", Args & EditTarget, Tx>(
+    "testing/rawLedger.fixture:replace",
+  ),
+};
 export const day = "2026-01-12";
 export function data(lines: PostingLine[], date = day) {
   return {
@@ -36,14 +51,31 @@ export async function seed(
   currency = "USD",
   userId = h.bobId,
 ) {
-  return h.t.run((ctx) =>
-    ctx.db.insert("ledgerAccounts", {
+  return h.t.run(async ({ db }) => {
+    const existing = await db
+      .query("accounts")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .filter((q) => q.eq(q.field("name"), key))
+      .unique();
+    const id = existing
+      ? existing._id
+      : await db.insert("accounts", {
+          userId,
+          name: key,
+          currencies: [currency],
+          createdAt: 0,
+        });
+    if (existing)
+      await db.patch("accounts", id, {
+        currencies: [...existing.currencies, currency],
+      });
+    return db.insert("ledgerAccounts", {
       userId,
-      key,
+      key: id,
       kind: "asset",
       currency,
       name: key,
-      createdAt: Date.now(),
-    }),
-  );
+      createdAt: 0,
+    });
+  });
 }

@@ -1,3 +1,4 @@
+import { raw } from "./testing/ledger.fixture";
 import { it, expect, vi, afterEach } from "vitest";
 import { api, internal } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
@@ -9,7 +10,7 @@ it("repairs totals, reports imbalance without changing entries, and sweeps unmar
   vi.useFakeTimers();
   const h = await setup();
   await seed(h);
-  await h.asBob.mutation(api.ledger.post, { draft: expense() });
+  await h.asBob.mutation(raw.post, { draft: expense() });
   async function run(weekly = false) {
     await h.t.mutation(
       weekly
@@ -56,9 +57,9 @@ it("keeps existing totals when a reference is broken and stops stale repairs", a
   const h = await setup();
   const accountId = await seed(h);
   for (let i = 0; i < 52; i++)
-    await h.asBob.mutation(api.ledger.post, { draft: expense() });
+    await h.asBob.mutation(raw.post, { draft: expense() });
   await h.t.mutation(internal.model.reconcile.incremental, {});
-  await h.asBob.mutation(api.ledger.post, { draft: expense() });
+  await h.asBob.mutation(raw.post, { draft: expense() });
   await h.t.finishAllScheduledFunctions(vi.runAllTimers);
   expect(
     await h.t.run((ctx) => ctx.db.query("reconcileMarks").collect()),
@@ -89,7 +90,7 @@ it("keeps one finding per imbalance and resolves it on recovery", async () => {
   vi.useFakeTimers();
   const h = await setup();
   await seed(h);
-  await h.asBob.mutation(api.ledger.post, { draft: expense() });
+  await h.asBob.mutation(raw.post, { draft: expense() });
   const entry = await h.t.run((ctx) => ctx.db.query("ledgerEntries").first());
   if (!entry) throw new Error("Missing entry");
   async function run() {

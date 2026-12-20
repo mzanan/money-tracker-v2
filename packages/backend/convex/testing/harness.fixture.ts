@@ -23,7 +23,11 @@ type ModuleLoaders = Record<string, () => Promise<unknown>>;
 export async function setup(extraModules: ModuleLoaders = {}) {
   const t = convexTest({
     schema,
-    modules: { ...modules, ...extraModules },
+    modules: {
+      ...modules,
+      "./testing/rawLedger.fixture.ts": () => import("./rawLedger.fixture"),
+      ...extraModules,
+    },
     transactionLimits: true,
   });
   const asAlice = t.withIdentity(alice);

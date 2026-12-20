@@ -19,6 +19,7 @@ export interface MovementExternalRef {
 
 export interface Movement {
   id: string;
+  version: number;
   occurredOn: string;
   occurredAt: string;
   budgetMonth: string | null;

@@ -1,12 +1,18 @@
-import { transferLines } from "@money-tracker/shared/ledger/builders";
-import { storageScale } from "@money-tracker/shared/ledger/currencies";
-import { data } from "./testing/ledger.fixture";
 import { it, expect } from "vitest";
 import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
-import { seed, expense } from "./testing/ledger.fixture";
+import { day } from "./testing/ledger.fixture";
+import type { Id } from "./_generated/dataModel";
 import { readBalances, readMonth, totalsIn } from "./model/ledgerRead";
 import type { QueryCtx } from "./_generated/server";
+const create = (h: Awaited<ReturnType<typeof setup>>, name = "wise") =>
+  h.asBob.mutation(api.ledger.createAccount, { name, currencies: [] });
+const expense = (accountId: Id<"accounts">, occurredOn = day) => ({
+  kind: "expense" as const,
+  accountId,
+  occurredOn,
+  money: { amount: 100n, currency: "USD" },
+});
 
 function metered(db: QueryCtx["db"]) {
   let reads = 0;
@@ -32,7 +38,9 @@ function metered(db: QueryCtx["db"]) {
               if (row) reads++;
               return row;
             });
-          return wrap(result);
+          return typeof result === "object" && result !== null
+            ? wrap(result)
+            : result;
         };
       },
     });
@@ -41,10 +49,12 @@ function metered(db: QueryCtx["db"]) {
 }
 it("reads only asset months and the requested movement month at 1200 posts", async () => {
   const h = await setup();
-  await seed(h);
+  const accountId = await create(h);
   for (let i = 0; i < 1200; i++) {
     const date = "2026-" + String((i % 12) + 1).padStart(2, "0") + "-01";
-    await h.asBob.mutation(api.ledger.post, { draft: expense("wise", date) });
+    await h.asBob.mutation(api.ledger.post, {
+      operation: expense(accountId, date),
+    });
     if (i !== 119 && i !== 1199) continue;
     await h.t.run(async (ctx) => {
       const balance = metered(ctx.db),
@@ -62,31 +72,39 @@ it("reads only asset months and the requested movement month at 1200 posts", asy
         cursor = page.nextCursor;
       } while (cursor);
       expect(count).toBe(size);
-      expect(month.count()).toBe(3 * size);
+      const pageReads = 3 * size + 2 * Math.ceil(size / 8);
+      expect(month.count()).toBe(pageReads);
       expect(
         await totalsIn(month.db, h.bobId, "2026-01").collect(),
       ).toHaveLength(2);
-      expect(month.count()).toBe(3 * size + 2);
+      expect(month.count()).toBe(pageReads + 2);
     });
   }
 }, 60000);
 
 it("shows each transfer leg in its own month", async () => {
   const h = await setup();
-  await seed(h);
-  await seed(h, "manual");
-  const money = { currency: "USD", amount: 5 };
-  const sent = { source: "wise", money, occurredOn: "2026-01-31" };
-  const received = { source: "manual", money, occurredOn: "2026-02-01" };
-  const lines = transferLines({ sent, received, scaleOf: storageScale });
+  const accountId = await create(h);
+  const destinationId = await create(h, "manual");
+  const money = { currency: "USD", amount: 500n };
+  const sent = { occurredOn: "2026-01-31" },
+    received = { occurredOn: "2026-02-01" };
   const id = await h.asBob.mutation(api.ledger.post, {
-    draft: data(lines, sent.occurredOn),
+    operation: {
+      kind: "transfer",
+      accountId,
+      destinationId,
+      money,
+      received: money,
+      occurredOn: sent.occurredOn,
+      receivedOn: received.occurredOn,
+    },
   });
   for (const leg of [received, sent]) {
     const month = leg.occurredOn.slice(0, 7);
     const page = await h.asBob.query(api.ledger.month, { month });
     expect(page.movements).toHaveLength(1);
-    expect(page.movements[0].transaction._id).toBe(id);
+    expect(page.movements[0].transaction.id).toBe(id);
     expect(page.movements[0].entries.map((e) => e.occurredOn)).toEqual([
       leg.occurredOn,
     ]);
@@ -94,9 +112,9 @@ it("shows each transfer leg in its own month", async () => {
 });
 it("pages 2048 movements without duplicates under Convex limits", async () => {
   const h = await setup();
-  await seed(h);
+  const accountId = await create(h);
   for (let i = 0; i < 2048; i++)
-    await h.asBob.mutation(api.ledger.post, { draft: expense() });
+    await h.asBob.mutation(api.ledger.post, { operation: expense(accountId) });
   const ids = new Set<string>();
   let cursor: string | null = null;
   do {
@@ -105,8 +123,8 @@ it("pages 2048 movements without duplicates under Convex limits", async () => {
       { month: "2026-01", cursor },
     );
     for (const movement of result.movements) {
-      expect(ids.has(movement.transaction._id)).toBe(false);
-      ids.add(movement.transaction._id);
+      expect(ids.has(movement.transaction.id)).toBe(false);
+      ids.add(movement.transaction.id);
     }
     cursor = result.nextCursor;
   } while (cursor);

@@ -1,3 +1,4 @@
+import { raw } from "./testing/ledger.fixture";
 import { expect, it } from "vitest";
 import {
   crossCurrencyFlowLines,
@@ -7,7 +8,7 @@ import {
 } from "@money-tracker/shared/ledger/builders";
 import { storageScale as scaleOf } from "@money-tracker/shared/ledger/currencies";
 import { api } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { EditTarget } from "./model/ledgerWrite";
 import { setup } from "./testing/harness.fixture";
 import { expense, data, day, seed } from "./testing/ledger.fixture";
 
@@ -38,9 +39,9 @@ it("posts income, transfer, exchange and withdrawal with fee in minor units", as
       ...feeLines("wise", { currency: "USD", amount: 0.5 }, day, scaleOf),
     ],
   ])
-    await h.asBob.mutation(api.ledger.post, { draft: data(lines) });
+    await h.asBob.mutation(raw.post, { draft: data(lines) });
   for (const currency of ["VND", "USDT"])
-    await h.asBob.mutation(api.ledger.post, {
+    await h.asBob.mutation(raw.post, {
       draft: expense("wise", day, currency),
     });
   const rows = await h.asBob.query(api.ledger.balances, {});
@@ -69,14 +70,12 @@ it("rejects malformed drafts atomically and accepts the largest safe amount", as
     { ...draft, lines: draft.lines.slice(1) },
     { ...draft, lines: [draft.lines[0], { ...draft.lines[1], amount: 99n }] },
   ]) {
-    await expect(
-      h.asBob.mutation(api.ledger.post, { draft: bad }),
-    ).rejects.toThrow();
+    await expect(h.asBob.mutation(raw.post, { draft: bad })).rejects.toThrow();
   }
   expect(
     await h.t.run((ctx) => ctx.db.query("ledgerTransactions").collect()),
   ).toHaveLength(0);
-  await h.asBob.mutation(api.ledger.post, { draft: pair(2n ** 53n - 1n) });
+  await h.asBob.mutation(raw.post, { draft: pair(2n ** 53n - 1n) });
 });
 it("deduplicates imports, revises and removes across accounts and months", async () => {
   const h = await setup();
@@ -86,20 +85,22 @@ it("deduplicates imports, revises and removes across accounts and months", async
     ...expense(),
     externalRefs: [{ origin: "bank", externalId: "42" }],
   };
-  const id = await h.asBob.mutation(api.ledger.post, { draft });
-  expect(await h.asBob.mutation(api.ledger.post, { draft })).toBe(id);
-  await h.asBob.mutation(api.ledger.replace, {
+  const id = await h.asBob.mutation(raw.post, { draft });
+  expect(await h.asBob.mutation(raw.post, { draft })).toBe(id);
+  await h.asBob.mutation(raw.replace, {
     id,
+    expectedVersion: 1,
     draft: expense("manual", "2026-02-01"),
   });
   expect(await h.asBob.query(api.ledger.month, { month: "2026-01" })).toEqual({
+    accounts: [],
     movements: [],
     nextCursor: null,
   });
   expect(
     await h.asBob.query(api.ledger.monthTotals, { month: "2026-02" }),
   ).toHaveLength(2);
-  await h.asBob.mutation(api.ledger.remove, { id });
+  await h.asBob.mutation(api.ledger.remove, { id, expectedVersion: 2 });
   await h.t.run(async (ctx) => {
     expect(await ctx.db.query("ledgerRevisions").collect()).toHaveLength(2);
     expect(await ctx.db.query("accountMonthTotals").collect()).toEqual([]);
@@ -110,7 +111,7 @@ it("matches full recomputation after 500 seeded operations", async () => {
   const h = await setup();
   await seed(h);
   await seed(h, "manual");
-  const ids: Id<"ledgerTransactions">[] = [];
+  const targets: EditTarget[] = [];
   let state = 42;
   const random = (n: number) =>
     Math.floor(
@@ -123,15 +124,20 @@ it("matches full recomputation after 500 seeded operations", async () => {
       "USD",
       random(500) + 1,
     );
-    const index = random(ids.length),
+    const index = random(targets.length),
       action = random(5);
-    if (!ids.length || action < 2)
-      ids.push(await h.asBob.mutation(api.ledger.post, { draft }));
-    else if (action === 2)
-      await h.asBob.mutation(api.ledger.remove, {
-        id: ids.splice(index, 1)[0],
+    if (!targets.length || action < 2)
+      targets.push({
+        id: await h.asBob.mutation(raw.post, { draft }),
+        expectedVersion: 1,
       });
-    else await h.asBob.mutation(api.ledger.replace, { id: ids[index], draft });
+    else if (action === 2)
+      await h.asBob.mutation(api.ledger.remove, targets.splice(index, 1)[0]);
+    else {
+      const target = targets[index];
+      await h.asBob.mutation(raw.replace, { ...target, draft });
+      target.expectedVersion++;
+    }
   }
   await h.t.run(async (ctx) => {
     const expected = new Map<string, { count: number; sum: bigint }>();
@@ -160,11 +166,15 @@ it("rolls back failed replacements and scopes external references to the owner",
     ...expense(),
     externalRefs: [{ origin: "import", externalId: "a" }],
   };
-  const id = await h.asBob.mutation(api.ledger.post, { draft });
-  expect(await h.asAlice.mutation(api.ledger.post, { draft })).not.toBe(id);
+  const id = await h.asBob.mutation(raw.post, { draft });
+  expect(await h.asAlice.mutation(raw.post, { draft })).not.toBe(id);
   const before = await h.asBob.query(api.ledger.month, { month: "2026-01" });
   await expect(
-    h.asBob.mutation(api.ledger.replace, { id, draft: expense("missing") }),
+    h.asBob.mutation(raw.replace, {
+      id,
+      expectedVersion: 1,
+      draft: expense("missing"),
+    }),
   ).rejects.toThrow("Unknown account");
   expect(await h.asBob.query(api.ledger.month, { month: "2026-01" })).toEqual(
     before,
@@ -185,7 +195,7 @@ it("returns exact balances beyond safe Number precision across months", async ()
   const h = await setup();
   await seed(h);
   for (const draft of [pair(max), pair(2n, "2026-02-01")])
-    await h.asBob.mutation(api.ledger.post, { draft });
+    await h.asBob.mutation(raw.post, { draft });
   expect((await h.asBob.query(api.ledger.balances, {}))[0].balance).toBe(
     -max - 2n,
   );
@@ -195,17 +205,17 @@ it("nets all reversals and additions before checking the final total", async () 
   await seed(h);
   const draft = pair(-1n);
   draft.lines.push(...pair(1n).lines);
-  const id = await h.asBob.mutation(api.ledger.post, { draft });
-  await h.asBob.mutation(api.ledger.post, { draft: pair(max) });
-  await h.asBob.mutation(api.ledger.replace, { id, draft });
-  await h.asBob.mutation(api.ledger.remove, { id });
+  const id = await h.asBob.mutation(raw.post, { draft });
+  await h.asBob.mutation(raw.post, { draft: pair(max) });
+  await h.asBob.mutation(raw.replace, { id, expectedVersion: 1, draft });
+  await h.asBob.mutation(api.ledger.remove, { id, expectedVersion: 2 });
   expect((await h.asBob.query(api.ledger.balances, {}))[0].balance).toBe(-max);
 });
 it("rejects partial replays regardless of reference order", async () => {
   const h = await setup();
   await seed(h);
   const post = (...ids: string[]) =>
-    h.asBob.mutation(api.ledger.post, {
+    h.asBob.mutation(raw.post, {
       draft: {
         ...expense(),
         externalRefs: ids.map((externalId) => ({ origin: "bank", externalId })),
@@ -227,17 +237,15 @@ it.each([
     const h = await setup();
     await seed(h);
     const draft = { ...expense(), ...fields };
+    await expect(h.asBob.mutation(raw.post, { draft })).rejects.toThrow();
+    const id = await h.asBob.mutation(raw.post, { draft: expense() });
     await expect(
-      h.asBob.mutation(api.ledger.post, { draft }),
-    ).rejects.toThrow();
-    const id = await h.asBob.mutation(api.ledger.post, { draft: expense() });
-    await expect(
-      h.asBob.mutation(api.ledger.replace, { id, draft }),
+      h.asBob.mutation(raw.replace, { id, expectedVersion: 1, draft }),
     ).rejects.toThrow();
     expect(
       await h.t.run((ctx) => ctx.db.query("ledgerRevisions").collect()),
     ).toEqual([]);
-    await h.asBob.mutation(api.ledger.remove, { id });
+    await h.asBob.mutation(api.ledger.remove, { id, expectedVersion: 1 });
     expect(
       await h.t.run((ctx) => ctx.db.query("ledgerTransactions").collect()),
     ).toEqual([]);
@@ -254,9 +262,7 @@ it("rejects inherited currency names even on system accounts", async () => {
         currency: "constructor",
       }),
   );
-  await expect(h.asBob.mutation(api.ledger.post, { draft })).rejects.toThrow(
-    /scale/,
-  );
+  await expect(h.asBob.mutation(raw.post, { draft })).rejects.toThrow(/scale/);
 });
 
 it("rolls back a write that exceeds the combined signed 64-bit balance", async () => {
@@ -274,7 +280,7 @@ it("rolls back a write that exceeds the combined signed 64-bit balance", async (
     }),
   );
   await expect(
-    h.asBob.mutation(api.ledger.post, { draft: pair(-1n) }),
+    h.asBob.mutation(raw.post, { draft: pair(-1n) }),
   ).rejects.toThrow("Total exceeds int64");
   expect((await h.asBob.query(api.ledger.balances, {}))[0].balance).toBe(limit);
   expect(
@@ -286,10 +292,10 @@ it("creates only named system accounts from the shared catalog", async () => {
   await seed(h);
   const draft = expense();
   draft.lines[1].account.key = "missing";
-  await expect(h.asBob.mutation(api.ledger.post, { draft })).rejects.toThrow(
+  await expect(h.asBob.mutation(raw.post, { draft })).rejects.toThrow(
     "Unknown account",
   );
-  await h.asBob.mutation(api.ledger.post, { draft: expense() });
+  await h.asBob.mutation(raw.post, { draft: expense() });
   const accounts = await h.t.run((ctx) =>
     ctx.db.query("ledgerAccounts").collect(),
   );
