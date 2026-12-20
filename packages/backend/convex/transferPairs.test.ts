@@ -3,7 +3,7 @@ import { feeLines, flowLines } from "@money-tracker/shared/ledger/builders";
 import { storageScale as scaleOf } from "@money-tracker/shared/ledger/currencies";
 import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
-import { data, raw, seed } from "./testing/ledger.fixture";
+import { data, raw, seed, postNew } from "./testing/ledger.fixture";
 
 const rates = { USD: 1, EUR: 0.93 };
 const sentOn = "2026-01-31",
@@ -273,13 +273,11 @@ it("does not pair manual lookalikes or change stored amounts to fit a reference 
   const incoming = (await user.query(api.ledger.accounts, {})).find(
     (a) => a.name === "Banco",
   )!;
-  await user.mutation(api.ledger.post, {
-    operation: {
-      kind: "income",
-      accountId: incoming.id,
-      money: { amount: 9300n, currency: "EUR" },
-      occurredOn: receivedOn,
-    },
+  await postNew(user, {
+    kind: "income",
+    accountId: incoming.id,
+    money: { amount: 9300n, currency: "EUR" },
+    occurredOn: receivedOn,
   });
   expect(await matches()).toHaveLength(1);
   const selection = await select();

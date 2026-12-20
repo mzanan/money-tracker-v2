@@ -147,6 +147,12 @@ export const ledgerTables = {
   ledgerExternalIds: defineTable({ userId, ...external, transactionId })
     .index("by_user_origin_external", ["userId", "origin", "externalId"])
     .index("by_transaction", ["transactionId"]),
+  ledgerSubmissions: defineTable({
+    userId,
+    submissionId: text,
+    fingerprint: text,
+    transactionId,
+  }).index("by_user_submission", ["userId", "submissionId"]),
   ledgerRevisions: defineTable({
     userId,
     transactionId,

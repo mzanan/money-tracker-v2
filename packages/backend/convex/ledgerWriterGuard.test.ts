@@ -7,6 +7,7 @@ const protectedTables = new Set<string>([
   "ledgerTransactions",
   "ledgerEntries",
   "ledgerExternalIds",
+  "ledgerSubmissions",
   "ledgerRevisions",
   "accountMonthTotals",
 ] satisfies TableNames[]);
@@ -107,6 +108,7 @@ function removeEntry(db:{delete(id:Id<"ledgerEntries">):Promise<void>}){return d
 removeEntry(ctx.db)
 ctx.db.delete(other)
 new Map().delete(id)
+ctx.db.insert("ledgerSubmissions",{} as never)
 `
       : read(path);
   const files = Object.keys(modules).map((name) => "convex/" + name.slice(2));
@@ -119,7 +121,7 @@ new Map().delete(id)
     return writers(program, source);
   }
   expect(scan(fixture)).toEqual(
-    [5, 6, 7, 8, 10, 12, 14, 15].map((n) => fixture + ":" + n),
+    [5, 6, 7, 8, 10, 12, 14, 15, 19].map((n) => fixture + ":" + n),
   );
   expect(files.flatMap(scan)).toEqual([]);
 }, 30000);

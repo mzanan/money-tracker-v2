@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { userMutation, userQuery } from "./functions";
 import { edit, operation, accountFields, money } from "./ledgerSchema";
 import {
-  buildDraft,
+  postOperation,
   editOperation,
   creditTransfer as credit,
 } from "./model/operations";
@@ -11,7 +11,7 @@ import {
   updateAccount as update,
   listAccounts,
 } from "./model/accounts";
-import { deleteTransaction, postTransaction } from "./model/ledgerWrite";
+import { deleteTransaction } from "./model/ledgerWrite";
 import { readBalances, readMonth, totalsIn } from "./model/ledgerRead";
 import {
   transferSuggestions as suggestions,
@@ -35,8 +35,8 @@ export const confirmTransfer = userMutation({
   handler: confirm,
 });
 export const post = userMutation({
-  args: { operation },
-  handler: (ctx, args) => postTransaction(ctx, buildDraft(args.operation)),
+  args: { submissionId: v.string(), operation },
+  handler: postOperation,
 });
 export const creditTransfer = userMutation({
   args: {

@@ -4,7 +4,8 @@ import {
 } from "@money-tracker/shared/ledger/posting";
 import { makeFunctionReference } from "convex/server";
 import type { Infer } from "convex/values";
-import type { draft } from "../ledgerSchema";
+import type { draft, operation } from "../ledgerSchema";
+import { api } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { flowLines } from "@money-tracker/shared/ledger/builders";
 import { storageScale } from "@money-tracker/shared/ledger/currencies";
@@ -22,6 +23,16 @@ export const raw = {
   ),
 };
 export const day = "2026-01-12";
+export function postNew(
+  user: Harness["asBob"],
+  input: Infer<typeof operation>,
+) {
+  return user.mutation(api.ledger.post, {
+    submissionId: crypto.randomUUID(),
+    operation: input,
+  });
+}
+
 export function data(lines: PostingLine[], date = day) {
   return {
     ...emptyDraft(date),

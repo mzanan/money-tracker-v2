@@ -10,6 +10,7 @@ import {
 import { storageScale } from "@money-tracker/shared/ledger/currencies";
 import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
+import { postNew } from "./testing/ledger.fixture";
 
 const sentOn = "2026-01-31",
   receivedOn = "2026-02-01";
@@ -43,8 +44,10 @@ it.each([usd(10000n), received])(
   "projects both dates of a USD to $currency transfer with a fee independently",
   async (money) => {
     const { user, transfer, month } = await example();
-    const id = await user.mutation(api.ledger.post, {
-      operation: { ...transfer, received: money, receivedOn },
+    const id = await postNew(user, {
+      ...transfer,
+      received: money,
+      receivedOn,
     });
     for (const [date, direction] of [
       [receivedOn, "received"],
@@ -71,9 +74,11 @@ it.each([usd(10000n), received])(
 
 it("keeps a pending transfer out of the destination until explicitly credited", async () => {
   const { user, transfer, balances, month } = await example();
-  const id = await user.mutation(api.ledger.post, {
+  const request = {
+    submissionId: crypto.randomUUID(),
     operation: { ...transfer, receivedOn: null },
-  });
+  };
+  const id = await user.mutation(api.ledger.post, request);
   expect(await balances()).toEqual([
     expect.objectContaining({
       accountId: transfer.accountId,
@@ -101,6 +106,7 @@ it("keeps a pending transfer out of the destination until explicitly credited", 
     user.mutation(api.ledger.creditTransfer, { ...args, received: usd(9900n) }),
   ).rejects.toThrow();
   expect(await user.mutation(api.ledger.creditTransfer, args)).toBe(id);
+  expect(await user.mutation(api.ledger.post, request)).toBe(id);
   await expect(user.mutation(api.ledger.creditTransfer, args)).rejects.toThrow(
     "STALE_VERSION",
   );
@@ -129,23 +135,17 @@ it("rejects foreign pending destinations and credits before the send date", asyn
     currencies: [],
   });
   await expect(
-    user.mutation(api.ledger.post, {
-      operation: { ...transfer, destinationId, receivedOn: null },
-    }),
+    postNew(user, { ...transfer, destinationId, receivedOn: null }),
   ).rejects.toThrow();
   await expect(
-    user.mutation(api.ledger.post, {
-      operation: { ...transfer, received, receivedOn: "2026-01-30" },
-    }),
+    postNew(user, { ...transfer, received, receivedOn: "2026-01-30" }),
   ).rejects.toThrow();
   expect(await balances()).toEqual([]);
 });
 
 it("credits a net amount once with fees in each month and preserves the initial transaction", async () => {
   const { user, transfer, balances, month } = await example();
-  const id = await user.mutation(api.ledger.post, {
-    operation: { ...transfer, receivedOn: null },
-  });
+  const id = await postNew(user, { ...transfer, receivedOn: null });
   const args = {
     id,
     expectedVersion: 1,
@@ -175,9 +175,7 @@ it("credits a net amount once with fees in each month and preserves the initial 
 
 it("keeps same-day transfers whole and retains both dates within a single month", async () => {
   const { user, transfer, month } = await example();
-  const id = await user.mutation(api.ledger.post, {
-    operation: { ...transfer, received },
-  });
+  const id = await postNew(user, { ...transfer, received });
   const same = await month("2026-01");
   expect(same).toHaveLength(1);
   expect(same[0].leg).toBeNull();
@@ -200,7 +198,7 @@ it("keeps same-day transfers whole and retains both dates within a single month"
 it("requires a fresh confirmation when another edit changes a pending destination", async () => {
   const { user, transfer, balances, month } = await example();
   const operation = { ...transfer, receivedOn: null };
-  const id = await user.mutation(api.ledger.post, { operation });
+  const id = await postNew(user, operation);
   const [original] = await month("2026-01");
   const destinationId = await user.mutation(api.ledger.createAccount, {
     name: "Travel",
@@ -241,9 +239,7 @@ it("requires a fresh confirmation when another edit changes a pending destinatio
 
 it("edits details without changing either fee and requires an explicit destination fee on replacement", async () => {
   const { user, transfer, balances, month, t } = await example();
-  const id = await user.mutation(api.ledger.post, {
-    operation: { ...transfer, receivedOn: null },
-  });
+  const id = await postNew(user, { ...transfer, receivedOn: null });
   await user.mutation(api.ledger.creditTransfer, {
     id,
     expectedVersion: 1,
@@ -318,11 +314,9 @@ it("posts the actual net credit and both fees in their own currencies", async ()
   const operation = { ...transfer, received, receivedOn, destinationFee: 150n };
   for (const destinationFee of [-1n, 2n ** 53n - 1n])
     await expect(
-      user.mutation(api.ledger.post, {
-        operation: { ...operation, destinationFee },
-      }),
+      postNew(user, { ...operation, destinationFee }),
     ).rejects.toThrow();
-  const id = await user.mutation(api.ledger.post, { operation });
+  const id = await postNew(user, operation);
   expect((await balances()).map((r) => r.balance)).toEqual(
     expect.arrayContaining([-10200n, 9300n]),
   );
@@ -355,7 +349,7 @@ it.each([sentOn, receivedOn])(
       fee: { currency: "EUR", amount: 200n },
       destinationFee: 100n,
     };
-    const id = await user.mutation(api.ledger.post, { operation });
+    const id = await postNew(user, operation);
     const before = await balances();
     expect(before).toContainEqual(
       expect.objectContaining({ currency: "EUR", balance: 9100n }),
@@ -384,7 +378,7 @@ it("never replaces a separate EUR fee with an implied USD withdrawal fee", async
     received: usd(10000n),
     fee: { currency: "EUR", amount: 200n },
   };
-  const id = await user.mutation(api.ledger.post, { operation });
+  const id = await postNew(user, operation);
   const before = await balances();
   expect(before).toContainEqual(
     expect.objectContaining({ currency: "EUR", balance: -200n }),
@@ -423,21 +417,15 @@ it("assigns only a withdrawal's same-currency difference to its bank fee", async
     received: usd(10000n),
   };
   await expect(
-    user.mutation(api.ledger.post, {
-      operation: { ...operation, money: usd(9900n) },
-    }),
+    postNew(user, { ...operation, money: usd(9900n) }),
   ).rejects.toThrow();
   await expect(
-    user.mutation(api.ledger.post, {
-      operation: { ...operation, fee: usd(200n) },
-    }),
+    postNew(user, { ...operation, fee: usd(200n) }),
   ).rejects.toThrow();
   await expect(
-    user.mutation(api.ledger.post, {
-      operation: { ...operation, kind: "transfer" },
-    }),
+    postNew(user, { ...operation, kind: "transfer" }),
   ).rejects.toThrow();
-  await user.mutation(api.ledger.post, { operation });
+  await postNew(user, operation);
   expect((await balances()).map((r) => r.balance)).toEqual(
     expect.arrayContaining([-10200n, 10000n]),
   );
@@ -450,7 +438,7 @@ it("assigns only a withdrawal's same-currency difference to its bank fee", async
 it("keeps each month's entries with their own header across two pages and two versions", async () => {
   const { user, transfer } = await example();
   const operation = { ...transfer, received: usd(10000n), receivedOn };
-  const id = await user.mutation(api.ledger.post, { operation });
+  const id = await postNew(user, operation);
   const january = await user.query(api.ledger.month, { month: "2026-01" });
   const combine = async () => {
     const february = await user.query(api.ledger.month, { month: "2026-02" });

@@ -2,7 +2,7 @@ import { makeFunctionReference } from "convex/server";
 import { expect, it } from "vitest";
 import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
-import { day } from "./testing/ledger.fixture";
+import { day, postNew } from "./testing/ledger.fixture";
 
 async function example() {
   const { t, asBob: user } = await setup();
@@ -16,7 +16,7 @@ async function example() {
     occurredOn: day,
     money: { currency: "USD", amount: 1000n },
   };
-  const id = await user.mutation(api.ledger.post, { operation });
+  const id = await postNew(user, operation);
   async function read() {
     const page = await user.query(api.ledger.month, { month: "2026-01" });
     return page.movements[0].transaction;

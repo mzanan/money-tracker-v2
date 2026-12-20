@@ -1,4 +1,4 @@
-import type { Infer } from "convex/values";
+import { ConvexError, convexToJson, type Infer } from "convex/values";
 import {
   creditedLines,
   crossCurrencyFlowLines,
@@ -15,12 +15,12 @@ import { hasSyncedRef } from "@money-tracker/shared/ledger/edits";
 import { withdrawalGap } from "@money-tracker/shared/ledger/withdrawals";
 import type { edit, operation } from "../ledgerSchema";
 import { minor } from "./amounts";
-import type { MutationCtx } from "../_generated/server";
-import type { Doc } from "../_generated/dataModel";
 import {
+  postSubmission,
   replaceTransaction,
   updateDetails,
   type EditTarget,
+  type Writer,
 } from "./ledgerWrite";
 import { readDraft } from "./ledgerRead";
 import { checkVersion } from "./versions";
@@ -77,7 +77,7 @@ function transfer(
   };
 }
 
-export function buildDraft(input: Operation): LedgerDraft {
+function buildDraft(input: Operation): LedgerDraft {
   const { accountId: source, occurredOn, occurredAt } = input;
   const money = positive(input.money);
   const header = {
@@ -112,6 +112,28 @@ export function buildDraft(input: Operation): LedgerDraft {
     scaleOf: minorUnitScale,
   });
   return { ...header, lines: [...lines, ...fees] };
+}
+
+async function operationFingerprint(operation: Operation) {
+  const content = new TextEncoder().encode(
+    JSON.stringify(convexToJson(operation)),
+  );
+  const digest = await crypto.subtle.digest("SHA-256", content);
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+export async function postOperation(
+  ctx: Writer,
+  { submissionId, operation }: { submissionId: string; operation: Operation },
+) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(submissionId))
+    throw new ConvexError({ code: "INVALID_SUBMISSION_ID" });
+  const fingerprint = await operationFingerprint(operation);
+  return postSubmission(ctx, { submissionId, fingerprint }, () =>
+    buildDraft(operation),
+  );
 }
 
 function keepsWithdrawalFee(input: Operation, fee: PostingLine) {
@@ -167,7 +189,7 @@ function checkFeeEdit(original: LedgerDraft, input: Operation) {
 }
 
 export async function editOperation(
-  ctx: MutationCtx & { user: Doc<"users"> },
+  ctx: Writer,
   target: EditTarget & { operation: Infer<typeof edit> },
 ) {
   const { id, operation: input } = target;
@@ -199,7 +221,7 @@ export async function editOperation(
 }
 
 export async function creditTransfer(
-  ctx: MutationCtx & { user: Doc<"users"> },
+  ctx: Writer,
   args: EditTarget & {
     received: Operation["money"];
     receivedOn: string;

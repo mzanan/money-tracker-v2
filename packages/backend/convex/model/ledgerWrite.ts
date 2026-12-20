@@ -1,4 +1,4 @@
-import { convexToJson, getDocumentSize } from "convex/values";
+import { ConvexError, convexToJson, getDocumentSize } from "convex/values";
 import {
   systemAccountName,
   type AccountRef,
@@ -18,8 +18,12 @@ import { initialVersion, nextVersion } from "./versions";
 
 const MAX_REVISION_BYTES = 1024 * 1024 - 128;
 
-type Writer = MutationCtx & { user: Doc<"users"> };
+export type Writer = MutationCtx & { user: Doc<"users"> };
 type Transaction = Id<"ledgerTransactions">;
+type Submission = Pick<
+  Doc<"ledgerSubmissions">,
+  "submissionId" | "fingerprint"
+>;
 export type EditTarget = { id: Transaction; expectedVersion: number };
 async function visibleAccount(ctx: Writer, key: string) {
   const id = ctx.db.normalizeId("accounts", key);
@@ -320,6 +324,36 @@ async function archive(
 export async function postTransaction(ctx: Writer, draft: LedgerDraft) {
   return (await validateDraft(ctx, draft)) ?? write(ctx, draft, new Map());
 }
+
+export async function postSubmission(
+  ctx: Writer,
+  { submissionId, fingerprint }: Submission,
+  build: () => LedgerDraft,
+) {
+  const userId = ctx.user._id;
+  const receipt = await ctx.db
+    .query("ledgerSubmissions")
+    .withIndex("by_user_submission", (q) =>
+      q.eq("userId", userId).eq("submissionId", submissionId),
+    )
+    .unique();
+  if (receipt) {
+    if (receipt.fingerprint !== fingerprint)
+      throw new ConvexError({ code: "SUBMISSION_CONFLICT" });
+    if (!(await getOwned(ctx, "ledgerTransactions", receipt.transactionId)))
+      throw new ConvexError({ code: "SUBMISSION_REMOVED" });
+    return receipt.transactionId;
+  }
+  const transactionId = await postTransaction(ctx, build());
+  await ctx.db.insert("ledgerSubmissions", {
+    userId,
+    submissionId,
+    fingerprint,
+    transactionId,
+  });
+  return transactionId;
+}
+
 export async function replaceTransaction(
   ctx: Writer,
   target: EditTarget,

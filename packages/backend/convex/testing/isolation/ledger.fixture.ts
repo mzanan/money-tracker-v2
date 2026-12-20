@@ -4,6 +4,7 @@ import { day } from "../ledger.fixture";
 import type { IsolationCases } from "../isolation.fixture";
 import type { Harness } from "../harness.fixture";
 const fields = { name: "Wise", currencies: [] };
+const submissionId = "same-key";
 async function foreign(h: Harness) {
   const accountId = await h.asBob.mutation(api.ledger.createAccount, fields);
   const operation = {
@@ -12,7 +13,10 @@ async function foreign(h: Harness) {
     occurredOn: day,
     money: { currency: "USD", amount: 100n },
   };
-  const id = await h.asBob.mutation(api.ledger.post, { operation });
+  const id = await h.asBob.mutation(api.ledger.post, {
+    submissionId,
+    operation,
+  });
   return { id, operation };
 }
 export const isolationCases: IsolationCases = {
@@ -38,7 +42,7 @@ export const isolationCases: IsolationCases = {
   "ledger:post": async (h) => {
     const { operation } = await foreign(h);
     await expect(
-      h.asAlice.mutation(api.ledger.post, { operation }),
+      h.asAlice.mutation(api.ledger.post, { submissionId, operation }),
     ).rejects.toThrow("Unknown account");
   },
   "ledger:balances": async (h) => {
@@ -85,6 +89,7 @@ export const isolationCases: IsolationCases = {
       fields,
     );
     const id = await h.asBob.mutation(api.ledger.post, {
+      submissionId: "pending-transfer",
       operation: {
         ...operation,
         kind: "transfer",

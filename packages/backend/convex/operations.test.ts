@@ -1,7 +1,7 @@
 import { it, expect } from "vitest";
 import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
-import { day, expense, raw, seed } from "./testing/ledger.fixture";
+import { day, expense, raw, seed, postNew } from "./testing/ledger.fixture";
 import type { Id } from "./_generated/dataModel";
 import {
   buildRawMovements,
@@ -28,9 +28,7 @@ it("opens each currency once and retains history after a rename and currency res
   const other = await asAlice.mutation(api.ledger.createAccount, fields);
   expect(other).not.toBe(accountId);
   const post = (currency: string) =>
-    asBob.mutation(api.ledger.post, {
-      operation: payment(accountId, currency),
-    });
+    postNew(asBob, payment(accountId, currency));
   expect(await asBob.query(api.ledger.balances, {})).toEqual([]);
   await Promise.all([post("EUR"), post("EUR")]);
   for (const code of ["USD", "GBP", "VND"]) await post(code);
@@ -72,42 +70,32 @@ it("builds postings on the server and rejects invalid requests atomically", asyn
   );
   const operation = payment(accountId);
   await expect(
-    asBob.mutation(api.ledger.post, {
-      operation: {
-        ...operation,
-        kind: "transfer",
-        destinationId,
-        received: operation.money,
-      },
+    postNew(asBob, {
+      ...operation,
+      kind: "transfer",
+      destinationId,
+      received: operation.money,
     }),
   ).rejects.toThrow();
   for (const amount of [0n, -1n, 2n ** 53n])
     await expect(
-      asBob.mutation(api.ledger.post, {
-        operation: payment(accountId, "USD", amount),
-      }),
+      postNew(asBob, payment(accountId, "USD", amount)),
     ).rejects.toThrow();
   const injected = { ...operation, lines: expense().lines };
+  await expect(postNew(asBob, injected)).rejects.toThrow();
   await expect(
-    asBob.mutation(api.ledger.post, { operation: injected }),
-  ).rejects.toThrow();
-  await expect(
-    asBob.mutation(api.ledger.post, {
-      operation: {
-        ...operation,
-        kind: "transfer",
-        destinationId: accountId,
-        received: operation.money,
-      },
+    postNew(asBob, {
+      ...operation,
+      kind: "transfer",
+      destinationId: accountId,
+      received: operation.money,
     }),
   ).rejects.toThrow();
   expect(await asBob.query(api.ledger.balances, {})).toEqual([]);
-  const id = await asBob.mutation(api.ledger.post, {
-    operation: {
-      ...operation,
-      countervalue: { currency: "VND", amount: 25000n },
-      fee: { currency: "USD", amount: 5n },
-    },
+  const id = await postNew(asBob, {
+    ...operation,
+    countervalue: { currency: "VND", amount: 25000n },
+    fee: { currency: "USD", amount: 5n },
   });
   expect((await asBob.query(api.ledger.balances, {}))[0].balance).toBe(-105n);
   const month = await asBob.query(api.ledger.month, { month: "2026-01" });
@@ -150,17 +138,13 @@ it("records opening and withdrawal amounts in minor units without rounding", asy
   const accountId = await open("Bank"),
     destinationId = await open("Cash");
   const base = payment(accountId, "USD", 10000n);
-  await asBob.mutation(api.ledger.post, {
-    operation: { ...base, kind: "opening" },
-  });
-  await asBob.mutation(api.ledger.post, {
-    operation: {
-      ...payment(accountId, "USD", 2000n),
-      kind: "withdrawal",
-      destinationId,
-      received: { amount: 500000n, currency: "VND" },
-      fee: { currency: "USD", amount: 25n },
-    },
+  await postNew(asBob, { ...base, kind: "opening" });
+  await postNew(asBob, {
+    ...payment(accountId, "USD", 2000n),
+    kind: "withdrawal",
+    destinationId,
+    received: { amount: 500000n, currency: "VND" },
+    fee: { currency: "USD", amount: 25n },
   });
   const balances = await asBob.query(api.ledger.balances, {});
   expect(balances).toEqual(
@@ -183,12 +167,10 @@ it.each(["EUR", "USD"])(
       name: "Card",
       currencies: [],
     });
-    await asBob.mutation(api.ledger.post, {
-      operation: {
-        ...payment(accountId, "USD", 10000n),
-        countervalue: { currency: "EUR", amount: 9300n },
-        fee: { currency, amount: 200n },
-      },
+    await postNew(asBob, {
+      ...payment(accountId, "USD", 10000n),
+      countervalue: { currency: "EUR", amount: 9300n },
+      fee: { currency, amount: 200n },
     });
     const page = await asBob.query(api.ledger.month, { month: "2026-01" });
     const [item] = buildRawMovements(page, storageScale);
@@ -208,10 +190,7 @@ it.each(["USDT", "USDC"])(
       name: "Wallet",
       currencies: [currency],
     });
-    const pay = () =>
-      asBob.mutation(api.ledger.post, {
-        operation: payment(accountId, currency, 1234567n),
-      });
+    const pay = () => postNew(asBob, payment(accountId, currency, 1234567n));
     await Promise.all([pay(), pay()]);
     const rows = () => t.run(({ db }) => db.query("cryptoAssets").collect());
     const assets = await rows();

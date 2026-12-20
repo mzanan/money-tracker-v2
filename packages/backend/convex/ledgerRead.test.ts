@@ -1,7 +1,7 @@
 import { it, expect } from "vitest";
 import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
-import { day } from "./testing/ledger.fixture";
+import { day, postNew } from "./testing/ledger.fixture";
 import type { Id } from "./_generated/dataModel";
 import { readBalances, readMonth, totalsIn } from "./model/ledgerRead";
 import type { QueryCtx } from "./_generated/server";
@@ -52,9 +52,7 @@ it("reads only asset months and the requested movement month at 1200 posts", asy
   const accountId = await create(h);
   for (let i = 0; i < 1200; i++) {
     const date = "2026-" + String((i % 12) + 1).padStart(2, "0") + "-01";
-    await h.asBob.mutation(api.ledger.post, {
-      operation: expense(accountId, date),
-    });
+    await postNew(h.asBob, expense(accountId, date));
     if (i !== 119 && i !== 1199) continue;
     await h.t.run(async (ctx) => {
       const balance = metered(ctx.db),
@@ -89,16 +87,14 @@ it("shows each transfer leg in its own month", async () => {
   const money = { currency: "USD", amount: 500n };
   const sent = { occurredOn: "2026-01-31" },
     received = { occurredOn: "2026-02-01" };
-  const id = await h.asBob.mutation(api.ledger.post, {
-    operation: {
-      kind: "transfer",
-      accountId,
-      destinationId,
-      money,
-      received: money,
-      occurredOn: sent.occurredOn,
-      receivedOn: received.occurredOn,
-    },
+  const id = await postNew(h.asBob, {
+    kind: "transfer",
+    accountId,
+    destinationId,
+    money,
+    received: money,
+    occurredOn: sent.occurredOn,
+    receivedOn: received.occurredOn,
   });
   for (const leg of [received, sent]) {
     const month = leg.occurredOn.slice(0, 7);
@@ -113,8 +109,7 @@ it("shows each transfer leg in its own month", async () => {
 it("pages 2048 movements without duplicates under Convex limits", async () => {
   const h = await setup();
   const accountId = await create(h);
-  for (let i = 0; i < 2048; i++)
-    await h.asBob.mutation(api.ledger.post, { operation: expense(accountId) });
+  for (let i = 0; i < 2048; i++) await postNew(h.asBob, expense(accountId));
   const ids = new Set<string>();
   let cursor: string | null = null;
   do {

@@ -16,7 +16,14 @@ import { postingError } from "@money-tracker/shared/ledger/posting";
 import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
 import { flowLines } from "@money-tracker/shared/ledger/builders";
-import { data, day, expense, raw, seed } from "./testing/ledger.fixture";
+import {
+  data,
+  day,
+  expense,
+  raw,
+  seed,
+  postNew,
+} from "./testing/ledger.fixture";
 import { readDraft } from "./model/ledgerRead";
 
 it("keeps the bank debit when removing a v2 cash leg and restores cash by ID", async () => {
@@ -25,15 +32,13 @@ it("keeps the bank debit when removing a v2 cash leg and restores cash by ID", a
     user.mutation(api.ledger.createAccount, { name, currencies: [] });
   const accountId = await open("Bank"),
     destinationId = await open("Efectivo");
-  const id = await user.mutation(api.ledger.post, {
-    operation: {
-      accountId,
-      destinationId,
-      kind: "withdrawal",
-      occurredOn: day,
-      money: { amount: 10100n, currency: "USD" },
-      received: { amount: 10000n, currency: "USD" },
-    },
+  const id = await postNew(user, {
+    accountId,
+    destinationId,
+    kind: "withdrawal",
+    occurredOn: day,
+    money: { amount: 10100n, currency: "USD" },
+    received: { amount: 10000n, currency: "USD" },
   });
   const { draft } = await t.run(({ db }) => readDraft(db, bobId, id));
   const page = await user.query(api.ledger.month, { month: "2026-01" });
