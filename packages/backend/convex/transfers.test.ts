@@ -128,6 +128,123 @@ it("keeps a pending transfer out of the destination until explicitly credited", 
   expect((await balances()).every((row) => row.balance === 0n)).toBe(true);
 });
 
+it.each([
+  { currency: "EUR", amount: 9300n, date: receivedOn },
+  { currency: "USD", amount: 9900n, date: sentOn },
+])(
+  "credits $currency without reopening the restricted debit or its fee",
+  async ({ currency, amount, date }) => {
+    const { user, transfer, balances, month } = await example();
+    const operation = { ...transfer, receivedOn: null };
+    const id = await postNew(user, operation);
+    const [pending] = await month("2026-01");
+    const sent = pending.lines.filter((line) => line.kind !== "transit");
+    await user.mutation(api.ledger.updateAccount, {
+      id: transfer.accountId,
+      name: "Wise",
+      currencies: ["EUR"],
+      expectedVersion: 1,
+    });
+    await expect(postNew(user, operation)).rejects.toThrow(
+      "Currency not allowed",
+    );
+    await expect(
+      user.mutation(api.ledger.replace, {
+        id,
+        expectedVersion: 1,
+        operation: { ...operation, money: usd(12000n) },
+      }),
+    ).rejects.toThrow("Currency not allowed");
+    const args = {
+      id,
+      expectedVersion: 1,
+      received: { currency, amount },
+      receivedOn: date,
+      destinationFee: 100n,
+    };
+    expect(await user.mutation(api.ledger.creditTransfer, args)).toBe(id);
+    const [debited] = await month("2026-01");
+    expect(debited.lines).toEqual(expect.arrayContaining(sent));
+    expect(debited.version).toBe(2);
+    expect(pendingTransfer(debited)).toBeNull();
+    const credited = await month(date.slice(0, 7));
+    expect(credited.map(ledgerTransactionId)).toEqual([id]);
+    expect(await balances()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          accountId: transfer.accountId,
+          currency: "USD",
+          balance: -10200n,
+        }),
+        expect.objectContaining({
+          accountId: transfer.destinationId,
+          currency,
+          balance: amount,
+        }),
+      ]),
+    );
+  },
+);
+
+it("rejects a newly restricted credit without consuming the pending transfer", async () => {
+  const { t, user, transfer, balances, month } = await example();
+  const id = await postNew(user, { ...transfer, fee: null, receivedOn: null });
+  await user.mutation(api.ledger.updateAccount, {
+    id: transfer.accountId,
+    name: "Wise",
+    currencies: ["EUR"],
+    expectedVersion: 1,
+  });
+  const restrict = (currencies: string[], expectedVersion: number) =>
+    user.mutation(api.ledger.updateAccount, {
+      id: transfer.destinationId,
+      name: "Banco",
+      currencies,
+      expectedVersion,
+    });
+  await restrict(["USD"], 1);
+  const before = await balances();
+  const credit = () =>
+    user.mutation(api.ledger.creditTransfer, {
+      id,
+      expectedVersion: 1,
+      received,
+      receivedOn,
+    });
+  await expect(credit()).rejects.toThrow("Currency not allowed");
+  expect(await balances()).toEqual(before);
+  expect(pendingTransfer((await month("2026-01"))[0])?.version).toBe(1);
+  expect(await month("2026-02")).toEqual([]);
+  expect(
+    await t.run(({ db }) => db.query("ledgerRevisions").collect()),
+  ).toEqual([]);
+  await restrict(["EUR"], 2);
+  expect(await credit()).toBe(id);
+  expect((await balances()).map((row) => row.balance)).toEqual(
+    expect.arrayContaining([-10000n, 9300n]),
+  );
+  expect(
+    await t.run(({ db }) => db.query("ledgerRevisions").collect()),
+  ).toHaveLength(1);
+});
+
+it("still requires ownership of the original account when crediting a transfer", async () => {
+  const { t, user, transfer, aliceId, month } = await example();
+  const id = await postNew(user, { ...transfer, receivedOn: null });
+  await t.run(({ db }) =>
+    db.patch("accounts", transfer.accountId, { userId: aliceId }),
+  );
+  await expect(
+    user.mutation(api.ledger.creditTransfer, {
+      id,
+      expectedVersion: 1,
+      received,
+      receivedOn,
+    }),
+  ).rejects.toThrow("Unknown account");
+  expect(pendingTransfer((await month("2026-01"))[0])?.version).toBe(1);
+});
+
 it("rejects foreign pending destinations and credits before the send date", async () => {
   const { asAlice, user, transfer, balances } = await example();
   const destinationId = await asAlice.mutation(api.ledger.createAccount, {
@@ -367,6 +484,35 @@ it.each([sentOn, receivedOn])(
     expect((await month("2026-01"))[0].version).toBe(1);
     await user.mutation(api.ledger.replace, { ...target, operation });
     expect(await balances()).toEqual(before);
+  },
+);
+
+it.each([usd(10000n), received])(
+  "rejects a withdrawal back into its source in $currency on create and edit",
+  async (money) => {
+    const { user, transfer, balances, month } = await example();
+    const operation = {
+      ...transfer,
+      kind: "withdrawal" as const,
+      received: money,
+      receivedOn,
+    };
+    const invalid = { ...operation, destinationId: transfer.accountId };
+    await expect(postNew(user, invalid)).rejects.toThrow(
+      "Invalid cash account",
+    );
+    expect(await balances()).toEqual([]);
+    const id = await postNew(user, operation);
+    const before = await balances();
+    await expect(
+      user.mutation(api.ledger.replace, {
+        id,
+        expectedVersion: 1,
+        operation: invalid,
+      }),
+    ).rejects.toThrow("Invalid cash account");
+    expect(await balances()).toEqual(before);
+    expect((await month("2026-02"))[0].version).toBe(1);
   },
 );
 

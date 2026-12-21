@@ -1,4 +1,5 @@
 import { ConvexError, convexToJson, getDocumentSize } from "convex/values";
+import { validateWithdrawal } from "@money-tracker/shared/ledger/withdrawals";
 import {
   systemAccountName,
   type AccountRef,
@@ -12,7 +13,7 @@ import { verifyCurrency } from "./accounts";
 import { getOwned } from "./ownership";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { accountBalance, firstByMonth } from "./ledgerRead";
+import { accountBalance, firstByMonth, type readDraft } from "./ledgerRead";
 import { aggregate, stored } from "./amounts";
 import { initialVersion, nextVersion } from "./versions";
 
@@ -71,6 +72,7 @@ async function validateDraft(
   const { db, user } = ctx;
   const error = postingError(draft);
   if (error) throw new Error(error);
+  validateWithdrawal(draft);
   if (draft.recurringId !== null)
     throw new Error("Recurring payments are not available");
   if (
@@ -222,17 +224,38 @@ async function write(
       version: replacement.version,
       transitDestination: header.transitDestination ?? null,
     });
-  const markers = firstByMonth(lines);
-  for (const code of new Set(lines.map((line) => line.account.currency)))
+  for (const ref of externalRefs)
+    await db.insert("ledgerExternalIds", { userId, transactionId, ...ref });
+  return postEntries(ctx, transactionId, header.occurredOn, deltas, {
+    kept: [],
+    added: lines,
+  });
+}
+
+type EntryChanges = {
+  kept: LedgerDraft["lines"];
+  added: LedgerDraft["lines"];
+};
+
+async function postEntries(
+  ctx: Writer,
+  transactionId: Transaction,
+  occurredOn: string,
+  deltas: Map<string, Delta>,
+  { kept, added }: EntryChanges,
+) {
+  const { db, user } = ctx;
+  const markers = firstByMonth([...kept, ...added]);
+  for (const code of new Set(added.map((line) => line.account.currency)))
     await verifyCurrency(ctx, code);
-  for (const [index, line] of lines.entries()) {
+  for (const [index, line] of added.entries()) {
     const month = line.occurredOn.slice(0, 7);
     const { account, amount, ...rest } = line;
     const accountId = await resolve(ctx, account);
     const entry = {
       ...rest,
-      movementMonth: markers.get(month) === index ? month : null,
-      userId,
+      movementMonth: markers.get(month) === kept.length + index ? month : null,
+      userId: user._id,
       transactionId,
       accountId,
       currency: account.currency,
@@ -241,11 +264,9 @@ async function write(
     await db.insert("ledgerEntries", entry);
     accumulate(deltas, entry, 1);
   }
-  for (const ref of externalRefs)
-    await db.insert("ledgerExternalIds", { userId, transactionId, ...ref });
   await checkRevisionSize(ctx, transactionId);
   await applyDeltas(ctx, deltas);
-  await mark(ctx, [header.occurredOn, ...lines.map((l) => l.occurredOn)]);
+  await mark(ctx, [occurredOn, ...added.map((l) => l.occurredOn)]);
   return transactionId;
 }
 async function revisionOf(ctx: Writer, transactionId: Transaction) {
@@ -363,6 +384,38 @@ export async function replaceTransaction(
   const { deltas, replacement } = await archive(ctx, target);
   return write(ctx, draft, deltas, replacement);
 }
+
+export async function settleTransfer(
+  ctx: Writer,
+  original: Awaited<ReturnType<typeof readDraft>>,
+  credit: EntryChanges,
+) {
+  const { id, draft, transitEntryId } = original;
+  const { kept, added } = credit;
+  await validateDraft(
+    ctx,
+    {
+      ...draft,
+      transitDestination: null,
+      lines: [...kept, ...added],
+    },
+    id,
+  );
+  for (const { account } of kept)
+    if (account.kind === "asset") await visibleAccount(ctx, account.key);
+  const { entries, version } = await saveRevision(ctx, original);
+  const transit = entries.find((entry) => entry._id === transitEntryId);
+  if (!transit) throw new Error("Missing transit entry");
+  const deltas = new Map<string, Delta>();
+  accumulate(deltas, transit, -1);
+  await ctx.db.delete("ledgerEntries", transit._id);
+  await ctx.db.patch("ledgerTransactions", id, {
+    transitDestination: null,
+    version,
+  });
+  return postEntries(ctx, id, draft.occurredOn, deltas, credit);
+}
+
 export async function deleteTransaction(ctx: Writer, target: EditTarget) {
   const { deltas } = await archive(ctx, target);
   await applyDeltas(ctx, deltas);

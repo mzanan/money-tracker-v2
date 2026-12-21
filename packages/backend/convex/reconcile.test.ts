@@ -1,11 +1,55 @@
-import { raw } from "./testing/ledger.fixture";
 import { it, expect, vi, afterEach } from "vitest";
 import { api, internal } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
-import { expense, seed } from "./testing/ledger.fixture";
+import { expense, postNew, raw, seed } from "./testing/ledger.fixture";
 afterEach(() => {
   vi.useRealTimers();
 });
+
+it.each([
+  { count: 50, bytes: 180_000 },
+  { count: 51, bytes: 360_000 },
+])(
+  "finishes hourly and weekly checks for $count expenses with $bytes-byte notes",
+  async ({ count, bytes }) => {
+    vi.useFakeTimers();
+    const { t, asBob } = await setup();
+    const accountId = await asBob.mutation(api.ledger.createAccount, {
+      name: "Wise",
+      currencies: [],
+    });
+    const note = "x".repeat(bytes);
+    for (let i = 0; i < count; i++)
+      await postNew(asBob, {
+        kind: "expense",
+        accountId,
+        money: { amount: 1000n, currency: "USD" },
+        occurredOn: "2026-01-31",
+        note,
+      });
+    const marks = () => t.run(({ db }) => db.query("reconcileMarks").collect());
+    expect(await marks()).toHaveLength(1);
+    for (const check of [
+      internal.model.reconcile.incremental,
+      internal.model.reconcile.weekly,
+    ]) {
+      await t.mutation(check, {});
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await marks()).toEqual([]);
+      expect(
+        await t.run(({ db }) => db.query("reconcileFindings").collect()),
+      ).toEqual([]);
+      const jobs = await t.run(({ db }) =>
+        db.system.query("_scheduled_functions").collect(),
+      );
+      expect(jobs.filter((job) => job.state.kind !== "success")).toEqual([]);
+      expect((await asBob.query(api.ledger.balances, {}))[0].balance).toBe(
+        -1000n * BigInt(count),
+      );
+    }
+  },
+);
+
 it("repairs totals, reports imbalance without changing entries, and sweeps unmarked months", async () => {
   vi.useFakeTimers();
   const h = await setup();

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { feeLines, flowLines, transferPosting } from "./builders";
 import { mirrorRef, priorFeeLines, splitTransfer } from "./edits";
 import { emptyDraft, type LedgerDraft } from "./posting";
+import { withCashLeg } from "./withdrawals";
 
 const DAY = "2026-12-01";
 const scaleOf = () => 2;
@@ -58,6 +59,37 @@ function assetTotal(drafts: LedgerDraft[], key: string): number {
 function linesSum(draft: LedgerDraft): number {
   return draft.lines.reduce((sum, line) => sum + line.amount, 0);
 }
+
+it("keeps the original debit and inferred fee on the bank date when adding cash", () => {
+  const lines = flowLines({
+    kind: "expense",
+    source: "wise",
+    money: usd(101),
+    role: "withdrawal",
+    occurredOn: DAY,
+    scaleOf,
+  });
+  lines[0]!.legacyTxId = "original";
+  const draft = { ...emptyDraft(DAY), lines };
+  const attach = (receivedOn: string, account = "cash") =>
+    withCashLeg(draft, null, { ...usd(100), receivedOn }, scaleOf, account);
+  expect(() => attach(DAY, "wise")).toThrow("Invalid cash account");
+  expect(() => attach("2026-11-30")).toThrow("Invalid cash receipt date");
+  expect(() => attach("2026-12-32")).toThrow("Invalid cash receipt date");
+  const restored = attach("2026-12-02");
+  expect(
+    restored.lines.map(({ amount, occurredOn, legacyTxId }) => [
+      amount,
+      occurredOn,
+      legacyTxId,
+    ]),
+  ).toEqual([
+    [-10000, DAY, "original"],
+    [10000, "2026-12-02", null],
+    [-100, DAY, null],
+    [100, DAY, null],
+  ]);
+});
 
 describe("splitTransfer", () => {
   it("gives back the original expense with its fee kept as a fee", () => {

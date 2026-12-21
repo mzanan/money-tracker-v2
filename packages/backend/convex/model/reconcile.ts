@@ -1,11 +1,13 @@
 import { v, type Infer } from "convex/values";
 import { internal } from "../_generated/api";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { systemMutation } from "../functions";
 import { firstByMonth, transactionsIn, totalsIn } from "./ledgerRead";
 import { aggregate } from "./amounts";
 
+const MiB = 1024 * 1024;
+const entryReadReserve = 3 * MiB;
 const total = v.object({
   accountId: v.id("ledgerAccounts"),
   currency: v.string(),
@@ -20,6 +22,7 @@ const progress = v.object({
     v.literal("resolve"),
   ),
   cursor: v.union(v.string(), v.null()),
+  entryOffset: v.optional(v.number()),
   sums: v.array(total),
   dirty: v.boolean(),
   invalidAccounts: v.array(v.id("ledgerAccounts")),
@@ -87,13 +90,18 @@ async function checkPage(
       foundAt: Date.now(),
     });
   }
-  async function next(phase: Progress["phase"], cursor: string | null) {
+  async function next(
+    phase: Progress["phase"],
+    cursor: string | null,
+    entryOffset = 0,
+  ) {
     await ctx.scheduler.runAfter(0, internal.model.reconcile.resume, {
       id: mark._id,
       markedAt: mark.markedAt,
       state: {
         phase,
         cursor,
+        entryOffset,
         sums: [...sums.values()].map((row) => ({
           ...row,
           sum: String(row.sum),
@@ -106,7 +114,7 @@ async function checkPage(
   const options = {
     cursor: state.cursor,
     numItems: state.phase === "transactions" ? 10 : 100,
-    maximumBytesRead: 2 * 1024 * 1024,
+    maximumBytesRead: 2 * MiB,
   };
   if (state.phase === "transactions") {
     const page = await transactionsIn(db, userId, month).paginate(options);
@@ -145,12 +153,20 @@ async function checkPage(
           .lte("occurredOn", month + "-31"),
       )
       .paginate(options);
-    for (const row of page.page) {
+    const verified = new Set<Id<"ledgerTransactions">>();
+    for (let i = state.entryOffset ?? 0; i < page.page.length; i++) {
+      const { bytesRead } = await ctx.meta.getTransactionMetrics();
+      if (bytesRead.remaining < entryReadReserve)
+        return next("entries", state.cursor, i);
+      const row = page.page[i]!;
       const account = await db.get("ledgerAccounts", row.accountId);
-      const tx = await db.get("ledgerTransactions", row.transactionId);
+      if (!verified.has(row.transactionId)) {
+        const tx = await db.get("ledgerTransactions", row.transactionId);
+        if (tx?.userId === userId) verified.add(row.transactionId);
+      }
       if (
         account?.userId !== userId ||
-        tx?.userId !== userId ||
+        !verified.has(row.transactionId) ||
         account.currency !== row.currency
       ) {
         invalidAccounts.add(row.accountId);

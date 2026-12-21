@@ -1,9 +1,9 @@
 import { ConvexError, convexToJson, type Infer } from "convex/values";
 import {
-  creditedLines,
   crossCurrencyFlowLines,
   feeLines,
   openingLines,
+  transferCredit,
   transferPosting,
 } from "@money-tracker/shared/ledger/builders";
 import {
@@ -18,6 +18,7 @@ import { minor } from "./amounts";
 import {
   postSubmission,
   replaceTransaction,
+  settleTransfer,
   updateDetails,
   type EditTarget,
   type Writer,
@@ -51,7 +52,7 @@ function transfer(
     throw new Error("Credit before transfer");
   const net = input.receivedOn === null ? sent : positive(input.received);
   const same = sent.currency === net.currency;
-  if (origin === destination && same)
+  if (input.kind === "transfer" && origin === destination && same)
     throw new Error("Identical transfer accounts");
   const withdrawal = input.kind === "withdrawal";
   const gap = withdrawal && same ? withdrawalGap(sent.amount, net.amount) : 0;
@@ -228,18 +229,15 @@ export async function creditTransfer(
     destinationFee?: bigint;
   },
 ) {
-  const { draft, expectedVersion: version } = await readDraft(
-    ctx.db,
-    ctx.user._id,
-    args.id,
-  );
-  checkVersion(version, args.expectedVersion);
+  const original = await readDraft(ctx.db, ctx.user._id, args.id);
+  checkVersion(original.expectedVersion, args.expectedVersion);
+  const { draft } = original;
   const destination = draft.transitDestination;
   if (!destination) throw new Error("Transfer is not pending");
   if (args.receivedOn < draft.occurredOn)
     throw new Error("Credit before transfer");
   const destinationFee = checkedFee(args.destinationFee);
-  const lines = creditedLines({
+  const credit = transferCredit({
     lines: draft.lines,
     destination,
     received: positive(args.received),
@@ -247,9 +245,5 @@ export async function creditTransfer(
     creditedOn: args.receivedOn,
     scaleOf: minorUnitScale,
   });
-  return replaceTransaction(ctx, args, {
-    ...draft,
-    lines,
-    transitDestination: null,
-  });
+  return settleTransfer(ctx, original, credit);
 }

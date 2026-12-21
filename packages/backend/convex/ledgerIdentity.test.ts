@@ -8,6 +8,7 @@ import {
 import { reorderItems } from "@money-tracker/shared/ledger/reorder";
 import { draftsWithoutSource } from "@money-tracker/shared/ledger/sourceRemoval";
 import {
+  cashWithdrawalLine,
   hasCashLeg,
   withCashLeg,
 } from "@money-tracker/shared/ledger/withdrawals";
@@ -26,39 +27,54 @@ import {
 } from "./testing/ledger.fixture";
 import { readDraft } from "./model/ledgerRead";
 
-it("keeps the bank debit when removing a v2 cash leg and restores cash by ID", async () => {
-  const { t, bobId, asBob: user } = await setup();
-  const open = (name: string) =>
-    user.mutation(api.ledger.createAccount, { name, currencies: [] });
-  const accountId = await open("Bank"),
-    destinationId = await open("Efectivo");
-  const id = await postNew(user, {
-    accountId,
-    destinationId,
-    kind: "withdrawal",
-    occurredOn: day,
-    money: { amount: 10100n, currency: "USD" },
-    received: { amount: 10000n, currency: "USD" },
-  });
-  const { draft } = await t.run(({ db }) => readDraft(db, bobId, id));
-  const page = await user.query(api.ledger.month, { month: "2026-01" });
-  const [movement] = buildMovements(page, storageScale);
-  expect(hasCashLeg(draft)).toBe(true);
-  const [kept] = draftsWithoutSource({ draft, movement }, destinationId);
-  expect(hasCashLeg(kept)).toBe(false);
-  expect(
-    kept.lines.filter((l) => l.account.key === accountId).map((l) => l.amount),
-  ).toEqual([-10000, -100]);
-  expect(postingError(kept)).toBeNull();
-  const restored = withCashLeg(
-    kept,
-    null,
-    { amount: 100, currency: "USD" },
-    storageScale,
-    destinationId,
-  );
-  expect(restored).toEqual(draft);
-});
+it.each([
+  { currency: "USD", amount: 100, receivedOn: "2026-01-31" },
+  { currency: "USD", amount: 100, receivedOn: "2026-02-01" },
+  { currency: "EUR", amount: 93, receivedOn: "2026-02-01" },
+])(
+  "restores $currency cash on $receivedOn without moving the bank debit or fee",
+  async ({ currency, amount, receivedOn }) => {
+    const { t, bobId, asBob: user } = await setup();
+    const open = (name: string) =>
+      user.mutation(api.ledger.createAccount, { name, currencies: [] });
+    const accountId = await open("Bank"),
+      destinationId = await open("Efectivo");
+    const id = await postNew(user, {
+      accountId,
+      destinationId,
+      kind: "withdrawal",
+      occurredOn: "2026-01-31",
+      receivedOn,
+      money: { amount: currency === "USD" ? 10100n : 10000n, currency: "USD" },
+      fee: currency === "USD" ? null : { amount: 100n, currency: "USD" },
+      received: { amount: BigInt(amount * 100), currency },
+    });
+    const { draft } = await t.run(({ db }) => readDraft(db, bobId, id));
+    const page = await user.query(api.ledger.month, {
+      month: receivedOn.slice(0, 7),
+    });
+    const [movement] = buildMovements(page, storageScale);
+    const cash = cashWithdrawalLine(draft)!;
+    expect(cash.account.key).toBe(destinationId);
+    expect(cash.occurredOn).toBe(receivedOn);
+    const [kept] = draftsWithoutSource({ draft, movement }, destinationId);
+    expect(hasCashLeg(kept)).toBe(false);
+    expect(
+      kept.lines
+        .filter((l) => l.account.key === accountId)
+        .map((l) => l.amount),
+    ).toEqual([-10000, -100]);
+    expect(postingError(kept)).toBeNull();
+    const restored = withCashLeg(
+      kept,
+      null,
+      { amount, currency, receivedOn: cash.occurredOn },
+      storageScale,
+      cash.account.key,
+    );
+    expect(restored).toEqual(draft);
+  },
+);
 
 it("keeps synced time locked and restores each imported reference even for two accounts at one provider", async () => {
   const h = await setup();

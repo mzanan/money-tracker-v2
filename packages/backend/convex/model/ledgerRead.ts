@@ -212,6 +212,9 @@ export async function readDraft(
     expectedVersion: version,
     draft,
     entryId: row.entries[0].id,
+    transitEntryId: row.entries.find(
+      (entry) => byId.get(entry.accountId)?.kind === "transit",
+    )?.id,
   };
 }
 

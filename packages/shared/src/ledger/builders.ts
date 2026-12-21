@@ -286,7 +286,7 @@ export function transferPosting({
   ];
 }
 
-export function creditedLines({
+export function transferCredit({
   lines,
   destination,
   received,
@@ -300,7 +300,7 @@ export function creditedLines({
   destinationFee: number;
   creditedOn: string;
   scaleOf: ScaleOf;
-}): PostingLine[] {
+}) {
   const transit = lines.filter((entry) => entry.account.kind === "transit");
   if (transit.length !== 1) {
     throw new AmountPrecisionError("This transfer isn't in transit");
@@ -354,5 +354,5 @@ export function creditedLines({
           creditedOn,
         )
       : [];
-  return [...kept, ...credited, ...fees];
+  return { kept, added: [...credited, ...fees] };
 }
