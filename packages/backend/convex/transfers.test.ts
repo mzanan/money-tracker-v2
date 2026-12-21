@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { transferLines } from "@money-tracker/shared/ledger/builders";
 import {
   buildMovements,
   fullMovement,
@@ -10,7 +11,7 @@ import {
 import { storageScale } from "@money-tracker/shared/ledger/currencies";
 import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
-import { postNew } from "./testing/ledger.fixture";
+import { data, postNew, raw } from "./testing/ledger.fixture";
 
 const sentOn = "2026-01-31",
   receivedOn = "2026-02-01";
@@ -127,6 +128,40 @@ it("keeps a pending transfer out of the destination until explicitly credited", 
   await user.mutation(api.ledger.remove, { id, expectedVersion: 2 });
   expect((await balances()).every((row) => row.balance === 0n)).toBe(true);
 });
+
+it.each([sentOn, receivedOn])(
+  "keeps the send month when the transit entry held its marker before credit on %s",
+  async (date) => {
+    const { user, transfer, month } = await example();
+    const money = { currency: "USD", amount: 100 };
+    const lines = transferLines({
+      sent: { source: "Wise", money, occurredOn: sentOn },
+      received: { source: "Banco", money, occurredOn: null },
+      scaleOf: storageScale,
+    });
+    const id = await user.mutation(raw.post, {
+      draft: {
+        ...data(lines.reverse(), sentOn),
+        transitDestination: transfer.destinationId,
+      },
+    });
+    const [pending] = await month("2026-01");
+    const debit = pending.lines.find((line) => line.kind === "asset");
+    expect(pendingTransfer(pending)?.id).toBe(id);
+    await user.mutation(api.ledger.creditTransfer, {
+      id,
+      expectedVersion: 1,
+      received,
+      receivedOn: date,
+    });
+    const january = await month("2026-01");
+    expect(january.map(ledgerTransactionId)).toEqual([id]);
+    expect(january[0].lines).toContainEqual(debit);
+    expect((await month("2026-02")).map(ledgerTransactionId)).toEqual(
+      date === sentOn ? [] : [id],
+    );
+  },
+);
 
 it.each([
   { currency: "EUR", amount: 9300n, date: receivedOn },

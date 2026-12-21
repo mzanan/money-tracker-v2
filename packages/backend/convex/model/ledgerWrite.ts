@@ -1,4 +1,5 @@
 import { ConvexError, convexToJson, getDocumentSize } from "convex/values";
+import type { transferCredit } from "@money-tracker/shared/ledger/builders";
 import { validateWithdrawal } from "@money-tracker/shared/ledger/withdrawals";
 import {
   systemAccountName,
@@ -233,7 +234,7 @@ async function write(
 }
 
 type EntryChanges = {
-  kept: LedgerDraft["lines"];
+  kept: Doc<"ledgerEntries">[];
   added: LedgerDraft["lines"];
 };
 
@@ -245,16 +246,25 @@ async function postEntries(
   { kept, added }: EntryChanges,
 ) {
   const { db, user } = ctx;
-  const markers = firstByMonth([...kept, ...added]);
+  const lines = [...kept, ...added];
+  const markers = firstByMonth(lines);
+  function markerAt(index: number) {
+    const month = lines[index].occurredOn.slice(0, 7);
+    return markers.get(month) === index ? month : null;
+  }
   for (const code of new Set(added.map((line) => line.account.currency)))
     await verifyCurrency(ctx, code);
+  for (const [index, entry] of kept.entries()) {
+    const movementMonth = markerAt(index);
+    if (entry.movementMonth !== movementMonth)
+      await db.patch("ledgerEntries", entry._id, { movementMonth });
+  }
   for (const [index, line] of added.entries()) {
-    const month = line.occurredOn.slice(0, 7);
     const { account, amount, ...rest } = line;
     const accountId = await resolve(ctx, account);
     const entry = {
       ...rest,
-      movementMonth: markers.get(month) === kept.length + index ? month : null,
+      movementMonth: markerAt(kept.length + index),
       userId: user._id,
       transactionId,
       accountId,
@@ -266,7 +276,7 @@ async function postEntries(
   }
   await checkRevisionSize(ctx, transactionId);
   await applyDeltas(ctx, deltas);
-  await mark(ctx, [occurredOn, ...added.map((l) => l.occurredOn)]);
+  await mark(ctx, [occurredOn, ...lines.map((l) => l.occurredOn)]);
   return transactionId;
 }
 async function revisionOf(ctx: Writer, transactionId: Transaction) {
@@ -388,7 +398,7 @@ export async function replaceTransaction(
 export async function settleTransfer(
   ctx: Writer,
   original: Awaited<ReturnType<typeof readDraft>>,
-  credit: EntryChanges,
+  credit: ReturnType<typeof transferCredit>,
 ) {
   const { id, draft, transitEntryId } = original;
   const { kept, added } = credit;
@@ -413,7 +423,10 @@ export async function settleTransfer(
     transitDestination: null,
     version,
   });
-  return postEntries(ctx, id, draft.occurredOn, deltas, credit);
+  return postEntries(ctx, id, draft.occurredOn, deltas, {
+    kept: entries.filter((entry) => entry._id !== transit._id),
+    added,
+  });
 }
 
 export async function deleteTransaction(ctx: Writer, target: EditTarget) {
