@@ -7,6 +7,15 @@ import { v } from "convex/values";
 export default defineSchema({
   ...ledgerTables,
   ...reminderTables,
+  stays: defineTable({
+    userId: v.id("users"),
+    city: v.string(),
+    countryCode: v.string(),
+    startDay: v.string(),
+    lastSeenDay: v.string(),
+    travelDay: v.boolean(),
+    version: v.number(),
+  }).index("by_user_start", ["userId", "startDay"]),
   preferences: defineTable({
     userId: v.id("users"),
     version: v.number(),

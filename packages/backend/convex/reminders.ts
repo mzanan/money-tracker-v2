@@ -4,9 +4,12 @@ import { flowOperation } from "./ledgerSchema";
 import { reminderFields } from "./reminderSchema";
 import {
   createReminder,
+  updateReminder,
   listReminders,
   paymentHistory,
   recordPayment,
+  stopReminder,
+  deleteReminder,
 } from "./model/reminders";
 
 const id = v.id("reminders");
@@ -24,7 +27,15 @@ export const history = userQuery({
   handler: (ctx, args) => paymentHistory(ctx, args.id, args.cursor ?? null),
 });
 
-const installment = { id, expectedVersion: v.number(), dueOn: v.string() };
+const target = { id, expectedVersion: v.number() };
+export const update = userMutation({
+  args: { ...target, ...reminderFields },
+  handler: updateReminder,
+});
+export const stop = userMutation({ args: target, handler: stopReminder });
+export const remove = userMutation({ args: target, handler: deleteReminder });
+
+const installment = { ...target, dueOn: v.string() };
 
 export const markPaidOnly = userMutation({
   args: { ...installment, paidOn: v.string() },

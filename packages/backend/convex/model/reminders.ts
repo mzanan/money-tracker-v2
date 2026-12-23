@@ -1,5 +1,5 @@
 import { nextReminderDue } from "@money-tracker/shared";
-import { type Infer } from "convex/values";
+import { ConvexError, type Infer } from "convex/values";
 import { validDay } from "@money-tracker/shared/ledger/posting";
 import { storageScale } from "@money-tracker/shared/ledger/currencies";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -14,7 +14,7 @@ import {
 } from "./ledgerWrite";
 import { minor } from "./amounts";
 import { requireOwned } from "./ownership";
-import { initialVersion, nextVersion } from "./versions";
+import { checkVersion, initialVersion, nextVersion } from "./versions";
 
 type Reader = QueryCtx & { user: Doc<"users"> };
 type Fields = {
@@ -25,7 +25,11 @@ function positiveInteger(n: number | null, max: number) {
   return n !== null && Number.isInteger(n) && n >= 1 && n <= max;
 }
 
-export async function createReminder(ctx: Writer, input: Fields) {
+async function validatedFields(
+  ctx: Writer,
+  input: Fields,
+  previous?: Doc<"reminders">,
+) {
   const label = input.label.trim();
   const note = input.note?.trim() || null;
   if (!label || label.length > 80 || (note && note.length > 280))
@@ -46,14 +50,17 @@ export async function createReminder(ctx: Writer, input: Fields) {
     storageScale(input.money.currency);
     if (minor(input.money.amount) <= 0) throw new Error("Invalid amount");
   }
-  if (input.accountId !== null) {
+  if (input.accountId !== null && input.accountId !== previous?.accountId) {
     const account = await requireOwned(ctx, "accounts", input.accountId);
     if (account.archived) throw new Error("Account archived");
   }
+  return { ...input, label, note };
+}
+
+export async function createReminder(ctx: Writer, input: Fields) {
+  const fields = await validatedFields(ctx, input);
   return ctx.db.insert("reminders", {
-    ...input,
-    label,
-    note,
+    ...fields,
     userId: ctx.user._id,
     version: initialVersion,
     anchorDay: Number(input.dueOn.slice(-2)),
@@ -87,14 +94,85 @@ export async function paymentHistory(
     .paginate({ cursor, numItems: 30 });
 }
 
-type Payment = {
-  id: Id<"reminders">;
-  expectedVersion: number;
+type Target = { id: Id<"reminders">; expectedVersion: number };
+
+export async function updateReminder(
+  ctx: Writer,
+  { id, expectedVersion, ...input }: Target & Fields,
+) {
+  const reminder = await requireOwned(ctx, "reminders", id);
+  const version = nextVersion(reminder, expectedVersion);
+  const fields = await validatedFields(ctx, input, reminder);
+  const moved = fields.dueOn !== reminder.dueOn;
+  const changedSchedule =
+    moved ||
+    fields.frequency !== reminder.frequency ||
+    fields.intervalMonths !== reminder.intervalMonths ||
+    fields.installmentsTotal !== reminder.installmentsTotal;
+  if (changedSchedule) {
+    if (reminder.resumeDueOn || !reminder.active)
+      throw new ConvexError({ code: "SCHEDULE_LOCKED" });
+    if (
+      fields.installmentsTotal !== null &&
+      fields.installmentsTotal <= reminder.installmentsPaid
+    )
+      throw new ConvexError({ code: "INVALID_INSTALLMENT_TOTAL" });
+    if (moved) {
+      const latest = await ctx.db
+        .query("reminderPayments")
+        .withIndex("by_user_reminder_due", (q) =>
+          q.eq("userId", ctx.user._id).eq("reminderId", id),
+        )
+        .order("desc")
+        .first();
+      if (latest && fields.dueOn <= latest.dueOn)
+        throw new ConvexError({ code: "DUE_DATE_CONFLICT" });
+    }
+  }
+  await ctx.db.patch("reminders", id, {
+    ...fields,
+    version,
+    anchorDay: moved ? Number(fields.dueOn.slice(-2)) : reminder.anchorDay,
+  });
+}
+
+export async function stopReminder(
+  ctx: Writer,
+  { id, expectedVersion }: Target,
+) {
+  const reminder = await requireOwned(ctx, "reminders", id);
+  const version = nextVersion(reminder, expectedVersion);
+  if (!reminder.active) return;
+  await ctx.db.patch("reminders", id, {
+    active: false,
+    stopped: true,
+    version,
+  });
+}
+
+export async function deleteReminder(
+  ctx: Writer,
+  { id, expectedVersion }: Target,
+) {
+  const reminder = await requireOwned(ctx, "reminders", id);
+  checkVersion(reminder.version, expectedVersion);
+  const payment = await ctx.db
+    .query("reminderPayments")
+    .withIndex("by_user_reminder_due", (q) =>
+      q.eq("userId", ctx.user._id).eq("reminderId", id),
+    )
+    .first();
+  if (payment || reminder.installmentsPaid > 0)
+    throw new ConvexError({ code: "REMINDER_HAS_HISTORY" });
+  await ctx.db.delete("reminders", id);
+}
+
+type Payment = Target & {
   dueOn: string;
 } & (
-  | { paidOn: string }
-  | { movement: EditTarget | { operation: Infer<typeof flowOperation> } }
-);
+    | { paidOn: string }
+    | { movement: EditTarget | { operation: Infer<typeof flowOperation> } }
+  );
 
 export async function recordPayment(ctx: Writer, payment: Payment) {
   const { id, expectedVersion, dueOn } = payment;
@@ -137,8 +215,8 @@ export async function recordPayment(ctx: Writer, payment: Payment) {
       ? {
           paidOn: payment.paidOn,
           transactionId: null,
-          money: reminder.money,
-          accountId: reminder.accountId,
+          money: existing ? existing.money : reminder.money,
+          accountId: existing ? existing.accountId : reminder.accountId,
         }
       : await postReminderMovement(
           ctx,
@@ -165,7 +243,7 @@ export async function recordPayment(ctx: Writer, payment: Payment) {
     version,
     installmentsPaid,
     resumeDueOn: pending ? reminder.resumeDueOn : undefined,
-    active: !completed,
+    active: !completed && (!reminder.stopped || pending !== null),
     dueOn: nextDueOn,
   });
   return paymentId;

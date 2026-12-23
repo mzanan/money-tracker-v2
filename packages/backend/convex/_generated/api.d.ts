@@ -24,6 +24,7 @@ import type * as model_reconcile from "../model/reconcile.js";
 import type * as model_reminders from "../model/reminders.js";
 import type * as model_rowRules from "../model/rowRules.js";
 import type * as model_scopedDb from "../model/scopedDb.js";
+import type * as model_stays from "../model/stays.js";
 import type * as model_transferPairs from "../model/transferPairs.js";
 import type * as model_users from "../model/users.js";
 import type * as model_versions from "../model/versions.js";
@@ -31,6 +32,7 @@ import type * as preferenceFields from "../preferenceFields.js";
 import type * as preferences from "../preferences.js";
 import type * as reminderSchema from "../reminderSchema.js";
 import type * as reminders from "../reminders.js";
+import type * as stays from "../stays.js";
 import type * as users from "../users.js";
 
 import type {
@@ -56,6 +58,7 @@ declare const fullApi: ApiFromModules<{
   "model/reminders": typeof model_reminders;
   "model/rowRules": typeof model_rowRules;
   "model/scopedDb": typeof model_scopedDb;
+  "model/stays": typeof model_stays;
   "model/transferPairs": typeof model_transferPairs;
   "model/users": typeof model_users;
   "model/versions": typeof model_versions;
@@ -63,6 +66,7 @@ declare const fullApi: ApiFromModules<{
   preferences: typeof preferences;
   reminderSchema: typeof reminderSchema;
   reminders: typeof reminders;
+  stays: typeof stays;
   users: typeof users;
 }>;
 

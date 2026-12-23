@@ -14,6 +14,29 @@ export const rent = {
 };
 
 export const isolationCases: IsolationCases = {
+  "reminders:update": async ({ asBob, asAlice }) => {
+    const id = await asBob.mutation(api.reminders.create, rent);
+    await expect(
+      asAlice.mutation(api.reminders.update, {
+        ...rent,
+        id,
+        expectedVersion: 1,
+        label: "Other",
+      }),
+    ).rejects.toThrow("Not found");
+  },
+  "reminders:stop": async ({ asBob, asAlice }) => {
+    const id = await asBob.mutation(api.reminders.create, rent);
+    await expect(
+      asAlice.mutation(api.reminders.stop, { id, expectedVersion: 1 }),
+    ).rejects.toThrow("Not found");
+  },
+  "reminders:remove": async ({ asBob, asAlice }) => {
+    const id = await asBob.mutation(api.reminders.create, rent);
+    await expect(
+      asAlice.mutation(api.reminders.remove, { id, expectedVersion: 1 }),
+    ).rejects.toThrow("Not found");
+  },
   "reminders:pay": async ({ asBob, asAlice }) => {
     const id = await asBob.mutation(api.reminders.create, rent);
     const accountId = await asBob.mutation(api.ledger.createAccount, {

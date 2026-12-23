@@ -32,6 +32,7 @@ export const reminderTables = {
     version: v.number(),
     installmentsPaid: v.number(),
     active: v.boolean(),
+    stopped: v.optional(v.boolean()),
   }).index("by_user_due", ["userId", "dueOn"]),
   reminderPayments: defineTable({
     userId,

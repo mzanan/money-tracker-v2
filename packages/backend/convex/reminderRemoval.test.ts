@@ -138,3 +138,65 @@ it("reopens multiple nonconsecutive installments and completes again in order", 
     { installment: 1 },
   ]);
 });
+
+it("allows deletion only before the first payment and rejects stale deletion", async () => {
+  const { user, current } = await example();
+  const { _id: id } = await current();
+  await user.mutation(api.reminders.stop, { id, expectedVersion: 1 });
+  await expect(
+    user.mutation(api.reminders.remove, { id, expectedVersion: 1 }),
+  ).rejects.toThrow("STALE_VERSION");
+  await user.mutation(api.reminders.remove, { id, expectedVersion: 2 });
+  expect(await current()).toBeUndefined();
+});
+
+it("stops future payments without removing the movement or its link", async () => {
+  const { user, history, balance, current, pay } = await example();
+  const target = await pay();
+  const { _id: id, version } = await current();
+  await expect(
+    user.mutation(api.reminders.stop, { id, expectedVersion: 1 }),
+  ).rejects.toThrow("STALE_VERSION");
+  await user.mutation(api.reminders.stop, { id, expectedVersion: version });
+  expect(await current()).toMatchObject({ active: false, version: 3 });
+  await expect(pay()).rejects.toThrow("Not the current installment");
+  await expect(
+    user.mutation(api.reminders.remove, { id, expectedVersion: 3 }),
+  ).rejects.toThrow("REMINDER_HAS_HISTORY");
+  expect(await history()).toMatchObject([{ transactionId: target.id }]);
+  expect(await balance()).toBe(-rent.money.amount);
+});
+
+it("protects reopened history and does not restart a stopped series after correcting a payment", async () => {
+  const { user, current, reopen, pay, history } = await example();
+  const target = await pay();
+  const { _id: id, version } = await current();
+  await user.mutation(api.reminders.stop, { id, expectedVersion: version });
+  await reopen(target);
+  expect(await history()).toEqual([]);
+  const reopened = await current();
+  expect(reopened.installmentsPaid).toBe(0);
+  await expect(
+    user.mutation(api.reminders.remove, {
+      id,
+      expectedVersion: reopened.version,
+    }),
+  ).rejects.toThrow("REMINDER_HAS_HISTORY");
+  await pay();
+  expect(await current()).toMatchObject({ active: false, installmentsPaid: 1 });
+});
+
+it("keeps completed reminders with payments made without a ledger movement", async () => {
+  const { user, current } = await example(1);
+  const { _id: id, dueOn } = await current();
+  await user.mutation(api.reminders.markPaidOnly, {
+    id,
+    dueOn,
+    paidOn: dueOn,
+    expectedVersion: 1,
+  });
+  await expect(
+    user.mutation(api.reminders.remove, { id, expectedVersion: 2 }),
+  ).rejects.toThrow("REMINDER_HAS_HISTORY");
+  expect(await current()).toMatchObject({ active: false, installmentsPaid: 1 });
+});
