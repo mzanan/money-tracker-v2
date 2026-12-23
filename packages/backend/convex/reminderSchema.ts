@@ -27,6 +27,9 @@ export const reminderTables = {
   reminders: defineTable({
     userId,
     ...reminderFields,
+    pastAmounts: v.optional(
+      v.array(v.object({ through: v.string(), money: nullableMoney })),
+    ),
     resumeDueOn: v.optional(v.string()),
     anchorDay: v.number(),
     version: v.number(),

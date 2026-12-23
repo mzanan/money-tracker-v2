@@ -29,7 +29,11 @@ export const history = userQuery({
 
 const target = { id, expectedVersion: v.number() };
 export const update = userMutation({
-  args: { ...target, ...reminderFields },
+  args: {
+    ...target,
+    ...reminderFields,
+    deviceTimezone: v.optional(v.string()),
+  },
   handler: updateReminder,
 });
 export const stop = userMutation({ args: target, handler: stopReminder });

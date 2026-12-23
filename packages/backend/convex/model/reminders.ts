@@ -1,3 +1,4 @@
+import { readPreferences } from "./preferences";
 import { nextReminderDue } from "@money-tracker/shared";
 import { ConvexError, type Infer } from "convex/values";
 import { validDay } from "@money-tracker/shared/ledger/posting";
@@ -69,11 +70,62 @@ export async function createReminder(ctx: Writer, input: Fields) {
   });
 }
 
-export function listReminders(ctx: Reader, cursor: string | null) {
-  return ctx.db
+function dueMoney(reminder: Doc<"reminders">) {
+  const previous = reminder.pastAmounts?.find(
+    (entry) => entry.through >= reminder.dueOn,
+  );
+  return previous ? previous.money : reminder.money;
+}
+
+async function amountHistory(
+  ctx: Reader,
+  reminder: Doc<"reminders">,
+  fields: Fields,
+  deviceTimezone: string,
+) {
+  const previous = reminder.pastAmounts ?? [];
+  if (
+    fields.money?.currency === reminder.money?.currency &&
+    fields.money?.amount === reminder.money?.amount
+  )
+    return previous;
+  const { timezone } = await readPreferences(ctx);
+  const through = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: timezone ?? deviceTimezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  if (!validDay(through)) throw new Error("Invalid local day");
+  if (
+    reminder.dueOn > through ||
+    previous.some((entry) => entry.through >= through)
+  )
+    return previous;
+  return [...previous, { through, money: reminder.money }];
+}
+
+export async function listReminders(ctx: Reader, cursor: string | null) {
+  const result = await ctx.db
     .query("reminders")
     .withIndex("by_user_due", (q) => q.eq("userId", ctx.user._id))
     .paginate({ cursor, numItems: 30 });
+  return {
+    ...result,
+    page: await Promise.all(
+      result.page.map(async (reminder) => {
+        const fields = { ...reminder };
+        delete fields.pastAmounts;
+        const reopened = reminder.resumeDueOn
+          ? await paymentForDueDate(ctx, reminder._id, reminder.dueOn)
+          : null;
+        return {
+          ...fields,
+          dueMoney: reopened ? reopened.money : dueMoney(reminder),
+        };
+      }),
+    ),
+  };
 }
 
 export async function paymentHistory(
@@ -98,7 +150,12 @@ type Target = { id: Id<"reminders">; expectedVersion: number };
 
 export async function updateReminder(
   ctx: Writer,
-  { id, expectedVersion, ...input }: Target & Fields,
+  {
+    id,
+    expectedVersion,
+    deviceTimezone = "UTC",
+    ...input
+  }: Target & Fields & { deviceTimezone?: string },
 ) {
   const reminder = await requireOwned(ctx, "reminders", id);
   const version = nextVersion(reminder, expectedVersion);
@@ -131,6 +188,7 @@ export async function updateReminder(
   }
   await ctx.db.patch("reminders", id, {
     ...fields,
+    pastAmounts: await amountHistory(ctx, reminder, fields, deviceTimezone),
     version,
     anchorDay: moved ? Number(fields.dueOn.slice(-2)) : reminder.anchorDay,
   });
@@ -167,6 +225,15 @@ export async function deleteReminder(
   await ctx.db.delete("reminders", id);
 }
 
+function paymentForDueDate(ctx: Reader, id: Id<"reminders">, dueOn: string) {
+  return ctx.db
+    .query("reminderPayments")
+    .withIndex("by_user_reminder_due", (q) =>
+      q.eq("userId", ctx.user._id).eq("reminderId", id).eq("dueOn", dueOn),
+    )
+    .unique();
+}
+
 type Payment = Target & {
   dueOn: string;
 } & (
@@ -183,12 +250,7 @@ export async function recordPayment(ctx: Writer, payment: Payment) {
   if ("paidOn" in payment && !validDay(payment.paidOn))
     throw new Error("Invalid payment date");
   const userId = ctx.user._id;
-  const existing = await ctx.db
-    .query("reminderPayments")
-    .withIndex("by_user_reminder_due", (q) =>
-      q.eq("userId", userId).eq("reminderId", id).eq("dueOn", dueOn),
-    )
-    .unique();
+  const existing = await paymentForDueDate(ctx, id, dueOn);
   if (existing && !existing.reopened)
     throw new Error("Installment already paid");
   const installmentsPaid = reminder.installmentsPaid + 1;
@@ -215,7 +277,7 @@ export async function recordPayment(ctx: Writer, payment: Payment) {
       ? {
           paidOn: payment.paidOn,
           transactionId: null,
-          money: existing ? existing.money : reminder.money,
+          money: existing ? existing.money : dueMoney(reminder),
           accountId: existing ? existing.accountId : reminder.accountId,
         }
       : await postReminderMovement(
@@ -242,6 +304,9 @@ export async function recordPayment(ctx: Writer, payment: Payment) {
   await ctx.db.patch("reminders", id, {
     version,
     installmentsPaid,
+    pastAmounts: reminder.pastAmounts?.filter(
+      (entry) => entry.through >= nextDueOn,
+    ),
     resumeDueOn: pending ? reminder.resumeDueOn : undefined,
     active: !completed && (!reminder.stopped || pending !== null),
     dueOn: nextDueOn,

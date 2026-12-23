@@ -1,7 +1,14 @@
-import { expect, it } from "vitest";
+import { expect, it, beforeEach, afterEach, vi } from "vitest";
 import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
 import { rent } from "./testing/isolation/reminders.fixture";
+
+beforeEach(() => {
+  vi.setSystemTime(new Date("2026-12-23T18:00:00Z"));
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const increase = { amount: 120000n, currency: "USD" };
 const feb = "2027-02-05";
@@ -151,4 +158,54 @@ it("preserves month-end anchors and resets them only on explicit rescheduling", 
   });
   await pay();
   expect((await current()).dueOn).toBe("2027-05-20");
+});
+
+it("uses the amount in effect for each overdue installment across increases", async () => {
+  const { user, id, fields, pay, current, history } =
+    await example("2026-10-05");
+  const latest = { amount: 140000n, currency: "USD" };
+  await user.mutation(api.reminders.update, {
+    ...fields,
+    id,
+    expectedVersion: 1,
+    money: increase,
+  });
+  vi.setSystemTime(new Date("2027-01-15T12:00:00Z"));
+  await user.mutation(api.reminders.update, {
+    ...fields,
+    id,
+    expectedVersion: 2,
+    money: latest,
+  });
+  for (const expected of [
+    rent.money,
+    rent.money,
+    rent.money,
+    increase,
+    latest,
+  ]) {
+    expect((await current()).dueMoney).toEqual(expected);
+    await pay();
+    expect((await history())[0].money).toEqual(expected);
+  }
+});
+
+it("keeps today's amount using the saved time zone even when the device is abroad", async () => {
+  const { user, id, fields, pay, history } = await example("2026-12-24");
+  await user.mutation(api.preferences.save, {
+    expectedVersion: 0,
+    baseCurrency: "USD",
+    currencies: ["USD"],
+    timezone: "Asia/Ho_Chi_Minh",
+    defaultAccountId: null,
+  });
+  await user.mutation(api.reminders.update, {
+    ...fields,
+    id,
+    expectedVersion: 1,
+    money: increase,
+    deviceTimezone: "America/New_York",
+  });
+  await pay();
+  expect((await history())[0].money).toEqual(rent.money);
 });
