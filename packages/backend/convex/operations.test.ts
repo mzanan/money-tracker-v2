@@ -46,6 +46,7 @@ it("opens each currency once and retains history after a rename and currency res
     {
       id: accountId,
       archived: false,
+      hold: null,
       version: 2,
       name: "Travel",
       currencies: ["USD"],
