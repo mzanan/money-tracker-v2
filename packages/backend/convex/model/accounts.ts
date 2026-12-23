@@ -1,3 +1,4 @@
+import { clearDefaultAccount } from "./preferences";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { systemMutation } from "../functions";
@@ -40,6 +41,8 @@ export async function updateAccount(
 ) {
   const account = await requireOwned(ctx, "accounts", input.id);
   const version = nextVersion(account, input.expectedVersion);
+  if ("archived" in input && input.archived)
+    await clearDefaultAccount(ctx, input.id);
   const changes =
     "archived" in input ? { archived: input.archived } : fields(input);
   await ctx.db.patch("accounts", input.id, { ...changes, version });

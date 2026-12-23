@@ -54,14 +54,15 @@ const metadata = {
   budgetMonth: optional,
   isFixed: v.optional(v.boolean()),
 };
+export const flowOperation = v.object({
+  ...metadata,
+  ...source,
+  kind: v.union(v.literal("expense"), v.literal("income")),
+  countervalue: v.optional(money),
+  fee,
+});
 export const operation = v.union(
-  v.object({
-    ...metadata,
-    ...source,
-    kind: v.union(v.literal("expense"), v.literal("income")),
-    countervalue: v.optional(money),
-    fee,
-  }),
+  flowOperation,
   v.object({
     ...metadata,
     ...source,

@@ -11,10 +11,16 @@ import {
   type LedgerDraft,
 } from "@money-tracker/shared/ledger/posting";
 import { verifyCurrency } from "./accounts";
-import { getOwned } from "./ownership";
+import {
+  linkedPayment,
+  removePaymentLink,
+  paymentDetails,
+  syncReminderLabel,
+} from "./paymentLinks";
+import { getOwned, requireOwned } from "./ownership";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { accountBalance, firstByMonth, type readDraft } from "./ledgerRead";
+import { accountBalance, firstByMonth, readDraft } from "./ledgerRead";
 import { aggregate, stored } from "./amounts";
 import { initialVersion, nextVersion } from "./versions";
 
@@ -75,7 +81,7 @@ async function validateDraft(
   if (error) throw new Error(error);
   validateWithdrawal(draft);
   if (draft.recurringId !== null)
-    throw new Error("Recurring payments are not available");
+    throw new Error("Use the reminder payment operation");
   if (
     !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
       draft.occurredAt,
@@ -325,7 +331,8 @@ export async function updateDetails(
   if (input.comment !== undefined) changes.comment = input.comment;
   if (input.tags !== undefined) changes.tags = input.tags;
   if (!Object.keys(changes).length) throw new Error("Missing details");
-  const { version } = await saveRevision(ctx, target);
+  const { version, transaction } = await saveRevision(ctx, target);
+  await syncReminderLabel(ctx, transaction, changes.note);
   await ctx.db.patch("ledgerTransactions", target.id, { ...changes, version });
   await checkRevisionSize(ctx, target.id);
   return target.id;
@@ -350,10 +357,39 @@ async function archive(
     transaction.occurredOn,
     ...entries.map((e) => e.occurredOn),
   ]);
-  return { deltas, replacement: { id: target.id, version } };
+  return { deltas, transaction, replacement: { id: target.id, version } };
 }
 export async function postTransaction(ctx: Writer, draft: LedgerDraft) {
   return (await validateDraft(ctx, draft)) ?? write(ctx, draft, new Map());
+}
+
+export async function postReminderMovement(
+  ctx: Writer,
+  reminderId: Id<"reminders">,
+  source: LedgerDraft | EditTarget,
+) {
+  await requireOwned(ctx, "reminders", reminderId);
+  if ("lines" in source) {
+    if (source.externalRefs.length) throw new Error("Link an existing import");
+    await validateDraft(ctx, source);
+    const details = await paymentDetails(ctx, source);
+    const transactionId = await write(
+      ctx,
+      { ...source, recurringId: reminderId },
+      new Map(),
+    );
+    return { ...details, transactionId };
+  }
+  const { draft } = await readDraft(ctx.db, ctx.user._id, source.id);
+  if (draft.recurringId !== null) throw new Error("Movement already linked");
+  const details = await paymentDetails(ctx, draft);
+  const { version } = await saveRevision(ctx, source);
+  await ctx.db.patch("ledgerTransactions", source.id, {
+    recurringId: reminderId,
+    version,
+  });
+  await checkRevisionSize(ctx, source.id);
+  return { ...details, transactionId: source.id };
 }
 
 export async function postSubmission(
@@ -391,7 +427,18 @@ export async function replaceTransaction(
   draft: LedgerDraft,
 ) {
   await validateDraft(ctx, draft, target.id);
-  const { deltas, replacement } = await archive(ctx, target);
+  const { deltas, replacement, transaction } = await archive(ctx, target);
+  const { recurringId } = transaction;
+  if (recurringId) {
+    const payment = await linkedPayment(ctx, target.id, recurringId);
+    await syncReminderLabel(ctx, transaction, draft.note);
+    await ctx.db.patch(
+      "reminderPayments",
+      payment._id,
+      await paymentDetails(ctx, draft),
+    );
+    return write(ctx, { ...draft, recurringId }, deltas, replacement);
+  }
   return write(ctx, draft, deltas, replacement);
 }
 
@@ -429,8 +476,22 @@ export async function settleTransfer(
   });
 }
 
-export async function deleteTransaction(ctx: Writer, target: EditTarget) {
-  const { deltas } = await archive(ctx, target);
+export async function deleteTransaction(
+  ctx: Writer,
+  target: EditTarget & { paymentChoice?: "keepPaid" | "reopen" },
+) {
+  const { deltas, transaction } = await archive(ctx, target);
+  if (transaction.recurringId) {
+    if (!target.paymentChoice)
+      throw new ConvexError({ code: "PAYMENT_CHOICE_REQUIRED" });
+    await removePaymentLink(
+      ctx,
+      transaction._id,
+      transaction.recurringId,
+      target.paymentChoice,
+    );
+  } else if (target.paymentChoice)
+    throw new ConvexError({ code: "NO_LINKED_PAYMENT" });
   await applyDeltas(ctx, deltas);
   await ctx.db.delete("ledgerTransactions", target.id);
 }

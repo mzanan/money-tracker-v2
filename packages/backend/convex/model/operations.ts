@@ -78,7 +78,7 @@ function transfer(
   };
 }
 
-function buildDraft(input: Operation): LedgerDraft {
+export function buildDraft(input: Operation): LedgerDraft {
   const { accountId: source, occurredOn, occurredAt } = input;
   const money = positive(input.money);
   const header = {

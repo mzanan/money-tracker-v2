@@ -52,7 +52,12 @@ export const replace = userMutation({
   handler: editOperation,
 });
 export const remove = userMutation({
-  args: target,
+  args: {
+    ...target,
+    paymentChoice: v.optional(
+      v.union(v.literal("keepPaid"), v.literal("reopen")),
+    ),
+  },
   handler: deleteTransaction,
 });
 export const month = userQuery({
