@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./ledger/*": "./src/ledger/*.ts"
   },
   "scripts": {
     "lint": "eslint .",
@@ -14,5 +15,9 @@
   "devDependencies": {
     "typescript": "catalog:",
     "vitest": "^4.1.11"
+  },
+  "dependencies": {
+    "date-fns": "^4.1.0",
+    "date-fns-tz": "^3.2.0"
   }
 }
