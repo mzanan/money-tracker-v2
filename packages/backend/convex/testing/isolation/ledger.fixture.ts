@@ -35,6 +35,24 @@ export const isolationCases: IsolationCases = {
       }),
     ).rejects.toThrow();
   },
+  "ledger:setAccountArchived": async (h) => {
+    const id = await h.asBob.mutation(api.ledger.createAccount, fields);
+    const target = { id, expectedVersion: 1, archived: true };
+    await expect(
+      h.asAlice.mutation(api.ledger.setAccountArchived, target),
+    ).rejects.toThrow();
+    await h.asBob.mutation(api.ledger.setAccountArchived, target);
+    await expect(
+      h.asAlice.mutation(api.ledger.setAccountArchived, {
+        id,
+        expectedVersion: 2,
+        archived: false,
+      }),
+    ).rejects.toThrow();
+    expect(
+      await h.asAlice.query(api.ledger.accounts, { includeArchived: true }),
+    ).toEqual([]);
+  },
   "ledger:accounts": async (h) => {
     await foreign(h);
     expect(await h.asAlice.query(api.ledger.accounts, {})).toEqual([]);

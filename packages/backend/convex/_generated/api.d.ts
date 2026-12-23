@@ -18,12 +18,21 @@ import type * as model_ledgerRead from "../model/ledgerRead.js";
 import type * as model_ledgerWrite from "../model/ledgerWrite.js";
 import type * as model_operations from "../model/operations.js";
 import type * as model_ownership from "../model/ownership.js";
+import type * as model_paymentLinks from "../model/paymentLinks.js";
+import type * as model_preferences from "../model/preferences.js";
 import type * as model_reconcile from "../model/reconcile.js";
+import type * as model_reminders from "../model/reminders.js";
 import type * as model_rowRules from "../model/rowRules.js";
 import type * as model_scopedDb from "../model/scopedDb.js";
+import type * as model_stays from "../model/stays.js";
 import type * as model_transferPairs from "../model/transferPairs.js";
 import type * as model_users from "../model/users.js";
 import type * as model_versions from "../model/versions.js";
+import type * as preferenceFields from "../preferenceFields.js";
+import type * as preferences from "../preferences.js";
+import type * as reminderSchema from "../reminderSchema.js";
+import type * as reminders from "../reminders.js";
+import type * as stays from "../stays.js";
 import type * as users from "../users.js";
 
 import type {
@@ -43,12 +52,21 @@ declare const fullApi: ApiFromModules<{
   "model/ledgerWrite": typeof model_ledgerWrite;
   "model/operations": typeof model_operations;
   "model/ownership": typeof model_ownership;
+  "model/paymentLinks": typeof model_paymentLinks;
+  "model/preferences": typeof model_preferences;
   "model/reconcile": typeof model_reconcile;
+  "model/reminders": typeof model_reminders;
   "model/rowRules": typeof model_rowRules;
   "model/scopedDb": typeof model_scopedDb;
+  "model/stays": typeof model_stays;
   "model/transferPairs": typeof model_transferPairs;
   "model/users": typeof model_users;
   "model/versions": typeof model_versions;
+  preferenceFields: typeof preferenceFields;
+  preferences: typeof preferences;
+  reminderSchema: typeof reminderSchema;
+  reminders: typeof reminders;
+  stays: typeof stays;
   users: typeof users;
 }>;
 

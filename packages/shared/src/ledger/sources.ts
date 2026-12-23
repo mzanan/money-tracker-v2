@@ -165,3 +165,16 @@ export function transferAvailableFor(source: string): boolean {
 export function withdrawalAvailableFor(source: string): boolean {
   return Boolean(source) && kindOfSource(source) === "csv";
 }
+
+export function heldAccountIds(
+  accounts: readonly {
+    id: string;
+    hold: { purpose: "deposit" | "loan" } | null;
+  }[],
+): ReadonlySet<string> {
+  return new Set(
+    accounts
+      .filter((account) => account.hold !== null)
+      .map((account) => account.id),
+  );
+}

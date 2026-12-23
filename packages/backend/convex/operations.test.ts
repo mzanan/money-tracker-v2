@@ -43,7 +43,14 @@ it("opens each currency once and retains history after a rename and currency res
     currencies: ["USD", "USD"],
   });
   expect(await asBob.query(api.ledger.accounts, {})).toEqual([
-    { id: accountId, version: 2, name: "Travel", currencies: ["USD"] },
+    {
+      id: accountId,
+      archived: false,
+      hold: null,
+      version: 2,
+      name: "Travel",
+      currencies: ["USD"],
+    },
   ]);
   await expect(post("EUR")).rejects.toThrow("Currency not allowed");
   await expect(post("CAD")).rejects.toThrow("Currency not allowed");
@@ -207,3 +214,53 @@ it.each(["USDT", "USDC"])(
     );
   },
 );
+
+it("archives and restores a renamed multi-currency account without changing the ledger", async () => {
+  const { asBob, t, bobId } = await setup();
+  const id = await t.run((ctx) =>
+    ctx.db.insert("accounts", {
+      userId: bobId,
+      name: "Wise",
+      currencies: [],
+      createdAt: Date.now(),
+    }),
+  );
+  const active = () => asBob.query(api.ledger.accounts, {});
+  const archive = (archived: boolean, expectedVersion: number) =>
+    asBob.mutation(api.ledger.setAccountArchived, {
+      id,
+      archived,
+      expectedVersion,
+    });
+  const month = { month: "2026-01" };
+  const snapshot = () =>
+    Promise.all([
+      asBob.query(api.ledger.balances, {}),
+      asBob.query(api.ledger.monthTotals, month),
+      asBob.query(api.ledger.month, month),
+    ]);
+  expect(await active()).toMatchObject([{ id, archived: false }]);
+  await postNew(asBob, payment(id));
+  await postNew(asBob, payment(id, "EUR"));
+  const before = await snapshot();
+  expect(before[0]).toHaveLength(2);
+  expect(before[2].movements).toHaveLength(2);
+  await archive(true, 1);
+  expect(await active()).toEqual([]);
+  await asBob.mutation(api.ledger.updateAccount, {
+    id,
+    expectedVersion: 2,
+    name: "Travel",
+    currencies: [],
+  });
+  await expect(archive(false, 2)).rejects.toThrow("STALE_VERSION");
+  expect(
+    await asBob.query(api.ledger.accounts, { includeArchived: true }),
+  ).toMatchObject([{ id, name: "Travel", archived: true, version: 3 }]);
+  expect(await snapshot()).toEqual(before);
+  await archive(false, 3);
+  expect(await active()).toMatchObject([
+    { id, name: "Travel", archived: false, version: 4 },
+  ]);
+  expect(await snapshot()).toEqual(before);
+});

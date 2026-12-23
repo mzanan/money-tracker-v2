@@ -52,7 +52,12 @@ export const replace = userMutation({
   handler: editOperation,
 });
 export const remove = userMutation({
-  args: target,
+  args: {
+    ...target,
+    paymentChoice: v.optional(
+      v.union(v.literal("keepPaid"), v.literal("reopen")),
+    ),
+  },
   handler: deleteTransaction,
 });
 export const month = userQuery({
@@ -76,11 +81,16 @@ export const createAccount = userMutation({
   args: accountFields,
   handler: create,
 });
+const accountTarget = { id: v.id("accounts"), expectedVersion: v.number() };
 export const updateAccount = userMutation({
-  args: { id: v.id("accounts"), expectedVersion: v.number(), ...accountFields },
-  handler: update,
+  args: { ...accountTarget, ...accountFields },
+  handler: (ctx, args) => update(ctx, args),
+});
+export const setAccountArchived = userMutation({
+  args: { ...accountTarget, archived: v.boolean() },
+  handler: (ctx, args) => update(ctx, args),
 });
 export const accounts = userQuery({
-  args: {},
-  handler: (ctx) => listAccounts(ctx),
+  args: { includeArchived: v.optional(v.boolean()) },
+  handler: (ctx, args) => listAccounts(ctx, args.includeArchived ?? false),
 });

@@ -1,3 +1,5 @@
+import { validDay } from "@money-tracker/shared/ledger/posting";
+import { clearDefaultAccount } from "./preferences";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { systemMutation } from "../functions";
@@ -13,18 +15,23 @@ import { currentVersion, initialVersion, nextVersion } from "./versions";
 
 type Reader = QueryCtx & { user: Doc<"users"> };
 type Writer = MutationCtx & { user: Doc<"users"> };
-type Fields = Pick<Doc<"accounts">, "name" | "currencies">;
+type Fields = Pick<Doc<"accounts">, "name" | "currencies" | "hold">;
 
 function fields(input: Fields) {
   const name = input.name.trim();
   if (!name) throw new Error("Account name required");
   const currencies = [...new Set(input.currencies)];
   for (const code of currencies) storageScale(code);
-  return { name, currencies };
+  const { hold } = input;
+  if (hold === undefined) return { name, currencies };
+  if (hold && hold.expectedOn !== null && !validDay(hold.expectedOn))
+    throw new Error("Invalid return date");
+  return { name, currencies, hold };
 }
 export function createAccount(ctx: Writer, input: Fields) {
   return ctx.db.insert("accounts", {
     ...fields(input),
+    archived: false,
     version: initialVersion,
     userId: ctx.user._id,
     createdAt: Date.now(),
@@ -32,23 +39,34 @@ export function createAccount(ctx: Writer, input: Fields) {
 }
 export async function updateAccount(
   ctx: Writer,
-  input: Fields & { id: Id<"accounts">; expectedVersion: number },
+  input: (Fields | { archived: boolean }) & {
+    id: Id<"accounts">;
+    expectedVersion: number;
+  },
 ) {
   const account = await requireOwned(ctx, "accounts", input.id);
   const version = nextVersion(account, input.expectedVersion);
-  await ctx.db.patch("accounts", input.id, { ...fields(input), version });
+  if ("archived" in input && input.archived)
+    await clearDefaultAccount(ctx, input.id);
+  const changes =
+    "archived" in input ? { archived: input.archived } : fields(input);
+  await ctx.db.patch("accounts", input.id, { ...changes, version });
 }
-export async function listAccounts(ctx: Reader) {
+export async function listAccounts(ctx: Reader, includeArchived: boolean) {
   const rows = await ctx.db
     .query("accounts")
     .withIndex("by_user", (q) => q.eq("userId", ctx.user._id))
     .collect();
-  return rows.map((account) => ({
-    id: account._id,
-    version: currentVersion(account),
-    name: account.name,
-    currencies: account.currencies,
-  }));
+  return rows
+    .filter((account) => includeArchived || !account.archived)
+    .map((account) => ({
+      id: account._id,
+      version: currentVersion(account),
+      name: account.name,
+      hold: account.hold ?? null,
+      archived: account.archived ?? false,
+      currencies: account.currencies,
+    }));
 }
 
 function findAsset(db: QueryCtx["db"], code: string) {

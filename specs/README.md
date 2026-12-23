@@ -68,8 +68,8 @@ For each later spec record the data owner, read and write operations, server che
 | --- | ---------------------------------------- | ---------------------------------------------------------------------------------------- | ---------- | ---------------- |
 | 01  | `01-workspace.md`                        | Repo, pnpm workspace, Turborepo, lint, empty packages, CI checks                         | none       | done (`a6cd5ad`) |
 | 02  | `02-auth-isolation.md`                   | Convex project, Clerk, `users` table, function builders, ESLint ban, two-user suite      | 01         | done (`f724a41`) |
-| 03  | `03-ledger-core.md`                      | Ledger schema, single write function, totals, revisions, incremental reconciler          | 02         | local, changed   |
-| 04  | account details, settings, reminders, locations | Schema and functions for the non-ledger tables                                           | 03         | not written      |
+| 03  | `03-ledger-core.md`                      | Ledger schema, single write function, totals, revisions, incremental reconciler          | 02         | merged `6b90229` |
+| 04  | `04-account-details.md`                  | Account holds, preferences, reminder payments and city stays                               | 03         | local, changed   |
 | 05  | screen queries                           | One query per screen (home, month, dashboard, account), built on the totals table        | 03, 04     | not written      |
 | 06  | legacy import                            | Read-only reader on Neon, upserts by `legacyId`, balance parity per account and currency | 03, 04     | not written      |
 | 07  | backups                                  | Daily encrypted `npx convex export` from GitHub Actions, restore rehearsal               | 02         | not written      |
