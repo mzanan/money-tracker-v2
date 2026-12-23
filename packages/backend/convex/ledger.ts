@@ -76,11 +76,16 @@ export const createAccount = userMutation({
   args: accountFields,
   handler: create,
 });
+const accountTarget = { id: v.id("accounts"), expectedVersion: v.number() };
 export const updateAccount = userMutation({
-  args: { id: v.id("accounts"), expectedVersion: v.number(), ...accountFields },
-  handler: update,
+  args: { ...accountTarget, ...accountFields },
+  handler: (ctx, args) => update(ctx, args),
+});
+export const setAccountArchived = userMutation({
+  args: { ...accountTarget, archived: v.boolean() },
+  handler: (ctx, args) => update(ctx, args),
 });
 export const accounts = userQuery({
-  args: {},
-  handler: (ctx) => listAccounts(ctx),
+  args: { includeArchived: v.optional(v.boolean()) },
+  handler: (ctx, args) => listAccounts(ctx, args.includeArchived ?? false),
 });

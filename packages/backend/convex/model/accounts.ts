@@ -25,6 +25,7 @@ function fields(input: Fields) {
 export function createAccount(ctx: Writer, input: Fields) {
   return ctx.db.insert("accounts", {
     ...fields(input),
+    archived: false,
     version: initialVersion,
     userId: ctx.user._id,
     createdAt: Date.now(),
@@ -32,23 +33,31 @@ export function createAccount(ctx: Writer, input: Fields) {
 }
 export async function updateAccount(
   ctx: Writer,
-  input: Fields & { id: Id<"accounts">; expectedVersion: number },
+  input: (Fields | { archived: boolean }) & {
+    id: Id<"accounts">;
+    expectedVersion: number;
+  },
 ) {
   const account = await requireOwned(ctx, "accounts", input.id);
   const version = nextVersion(account, input.expectedVersion);
-  await ctx.db.patch("accounts", input.id, { ...fields(input), version });
+  const changes =
+    "archived" in input ? { archived: input.archived } : fields(input);
+  await ctx.db.patch("accounts", input.id, { ...changes, version });
 }
-export async function listAccounts(ctx: Reader) {
+export async function listAccounts(ctx: Reader, includeArchived: boolean) {
   const rows = await ctx.db
     .query("accounts")
     .withIndex("by_user", (q) => q.eq("userId", ctx.user._id))
     .collect();
-  return rows.map((account) => ({
-    id: account._id,
-    version: currentVersion(account),
-    name: account.name,
-    currencies: account.currencies,
-  }));
+  return rows
+    .filter((account) => includeArchived || !account.archived)
+    .map((account) => ({
+      id: account._id,
+      version: currentVersion(account),
+      name: account.name,
+      archived: account.archived ?? false,
+      currencies: account.currencies,
+    }));
 }
 
 function findAsset(db: QueryCtx["db"], code: string) {

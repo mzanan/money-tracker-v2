@@ -105,6 +105,7 @@ export const ledgerTables = {
     userId,
     version: v.optional(v.number()),
     ...accountFields,
+    archived: v.optional(v.boolean()),
     createdAt: v.number(),
   }).index("by_user", ["userId"]),
   ledgerAccounts: defineTable({
