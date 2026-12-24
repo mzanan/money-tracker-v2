@@ -107,3 +107,9 @@ pnpm --filter @money-tracker/shared test
 pnpm --filter @money-tracker/backend test
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
+
+## Follow-up for 05 (outside the merged scope)
+
+Keep amounts owed to others separate from money lent out. The merged account kinds have no explicit liability kind. Decide the representation before implementing the affected queries. Preserve ownership, balancing per currency, retries and revision checks.
+
+Test borrowing 100 in one currency. Cash and debt both increase by 100, with no income or net worth change. Repaying 20 of principal plus 2 interest leaves 80 owed and reduces cash by 22. Only 2 counts as spending. Moving 10 into savings changes neither income nor total assets. Reversing each operation must restore the prior balances.

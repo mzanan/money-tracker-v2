@@ -45,3 +45,9 @@ Run pnpm exec turbo run lint typecheck test build --force. Check the following w
 - A month-end city change separates travel spending and carries the destination into the next month. The API rejects coordinate fields.
 
 Verify the full branch before integration. The GPS device flow needs separate web verification in 10.
+
+## Follow-up for 05 (outside the merged scope)
+
+A loan hold identifies money lent out. It remains an asset even when unavailable. Model debts owed separately. Reuse the [ledger cases](03-ledger-core.md) and verify that lending 100 reduces available cash by 100 without reducing net worth. Returning principal releases the hold without creating income.
+
+Define how savings goals reference accounts and currencies, including partial funding and archived accounts. Preserve historical balances. Test that earmarking an existing balance cannot inflate net worth and that an unanswered debt question stays unknown.
