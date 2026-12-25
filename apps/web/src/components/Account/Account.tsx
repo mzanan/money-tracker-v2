@@ -2,6 +2,7 @@
 
 import { SignInButton, UserButton } from "@clerk/nextjs";
 
+import { AccountCards } from "@/components/AccountCards/AccountCards";
 import { Button } from "@/components/ui/button";
 
 import { useAccount } from "./useAccount";
@@ -24,15 +25,24 @@ export function Account() {
       );
     case "ready":
       return (
-        <div className="flex items-center gap-3">
-          <UserButton />
-          <div className="flex flex-col">
-            <span className="font-medium">{account.me.name}</span>
-            <span className="text-muted-foreground text-sm">
-              {account.me.email}
-            </span>
+        <>
+          <div className="flex items-center gap-3">
+            <UserButton />
+            <div className="flex flex-col">
+              <span className="font-medium">{account.me.name}</span>
+              <span className="text-muted-foreground text-sm">
+                {account.me.email}
+              </span>
+            </div>
           </div>
-        </div>
+          <AccountCards key={account.me._id} />
+        </>
+      );
+    case "offline":
+      return (
+        <p role="status" className="text-muted-foreground">
+          Offline.
+        </p>
       );
     case "loading":
       return <p className="text-muted-foreground">Loading…</p>;
