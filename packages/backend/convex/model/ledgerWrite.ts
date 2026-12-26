@@ -1,4 +1,9 @@
-import { ConvexError, convexToJson, getDocumentSize } from "convex/values";
+import {
+  ConvexError,
+  convexToJson,
+  getDocumentSize,
+  type Value,
+} from "convex/values";
 import type { transferCredit } from "@money-tracker/shared/ledger/builders";
 import { validateWithdrawal } from "@money-tracker/shared/ledger/withdrawals";
 import {
@@ -20,7 +25,12 @@ import {
 import { getOwned, requireOwned } from "./ownership";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import { accountBalance, firstByMonth, readDraft } from "./ledgerRead";
+import {
+  accountBalance,
+  firstByMonth,
+  readDraft,
+  type StoredDraft,
+} from "./ledgerRead";
 import { aggregate, stored } from "./amounts";
 import { initialVersion, nextVersion } from "./versions";
 
@@ -28,16 +38,32 @@ const MAX_REVISION_BYTES = 1024 * 1024 - 128;
 
 export type Writer = MutationCtx & { user: Doc<"users"> };
 type Transaction = Id<"ledgerTransactions">;
-type Submission = Pick<
-  Doc<"ledgerSubmissions">,
-  "submissionId" | "fingerprint"
->;
 export type EditTarget = { id: Transaction; expectedVersion: number };
 async function visibleAccount(ctx: Writer, key: string) {
   const id = ctx.db.normalizeId("accounts", key);
   const account = id ? await getOwned(ctx, "accounts", id) : null;
   if (!account) throw new Error("Unknown account");
   return account;
+}
+
+export async function createLiability(
+  ctx: Writer,
+  currency: string,
+  debt: NonNullable<Doc<"ledgerAccounts">["debt"]>,
+) {
+  const ref = {
+    kind: "liability" as const,
+    key: crypto.randomUUID(),
+    currency,
+  };
+  const debtId = await ctx.db.insert("ledgerAccounts", {
+    ...ref,
+    userId: ctx.user._id,
+    name: debt.creditor,
+    debt,
+    createdAt: Date.now(),
+  });
+  return { ref, debtId };
 }
 
 async function resolve(ctx: Writer, ref: AccountRef) {
@@ -211,7 +237,7 @@ async function mark({ db, user }: Writer, days: string[]) {
 }
 async function write(
   ctx: Writer,
-  { lines, externalRefs, ...header }: LedgerDraft,
+  { lines, externalRefs, ...header }: StoredDraft,
   deltas: Map<string, Delta>,
   replacement?: { id: Transaction; version: number },
 ) {
@@ -341,13 +367,33 @@ export async function updateDetails(
 async function archive(
   ctx: Writer,
   target: EditTarget,
-  deltas = new Map<string, Delta>(),
+  {
+    deltas = new Map<string, Delta>(),
+    removing = false,
+  }: { deltas?: Map<string, Delta>; removing?: boolean } = {},
 ) {
   const { db } = ctx;
   const { transaction, entries, refs, version } = await saveRevision(
     ctx,
     target,
   );
+  if (transaction.debtId && !removing)
+    throw new Error("Cannot replace a debt movement");
+  if (
+    transaction.debtId &&
+    entries.some(
+      (e) => e.accountId === transaction.debtId && e.amount < BigInt(0),
+    )
+  ) {
+    const related = await db
+      .query("ledgerTransactions")
+      .withIndex("by_user_debt_day", (q) =>
+        q.eq("userId", ctx.user._id).eq("debtId", transaction.debtId),
+      )
+      .take(2);
+    if (related.length > 1) throw new Error("Remove debt payments first");
+    await db.delete("ledgerAccounts", transaction.debtId);
+  }
   for (const entry of entries) {
     accumulate(deltas, entry, -1);
     await db.delete("ledgerEntries", entry._id);
@@ -359,7 +405,7 @@ async function archive(
   ]);
   return { deltas, transaction, replacement: { id: target.id, version } };
 }
-export async function postTransaction(ctx: Writer, draft: LedgerDraft) {
+export async function postTransaction(ctx: Writer, draft: StoredDraft) {
   return (await validateDraft(ctx, draft)) ?? write(ctx, draft, new Map());
 }
 
@@ -381,6 +427,7 @@ export async function postReminderMovement(
     return { ...details, transactionId };
   }
   const { draft } = await readDraft(ctx.db, ctx.user._id, source.id);
+  if (draft.debtId) throw new Error("Cannot link a debt movement");
   if (draft.recurringId !== null) throw new Error("Movement already linked");
   const details = await paymentDetails(ctx, draft);
   const { version } = await saveRevision(ctx, source);
@@ -392,11 +439,25 @@ export async function postReminderMovement(
   return { ...details, transactionId: source.id };
 }
 
+async function operationFingerprint(operation: Value) {
+  const content = new TextEncoder().encode(
+    JSON.stringify(convexToJson(operation)),
+  );
+  const digest = await crypto.subtle.digest("SHA-256", content);
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 export async function postSubmission(
   ctx: Writer,
-  { submissionId, fingerprint }: Submission,
-  build: () => LedgerDraft,
+  submissionId: string,
+  operation: Value,
+  build: () => StoredDraft | Promise<StoredDraft>,
 ) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(submissionId))
+    throw new ConvexError({ code: "INVALID_SUBMISSION_ID" });
+  const fingerprint = await operationFingerprint(operation);
   const userId = ctx.user._id;
   const receipt = await ctx.db
     .query("ledgerSubmissions")
@@ -411,7 +472,7 @@ export async function postSubmission(
       throw new ConvexError({ code: "SUBMISSION_REMOVED" });
     return receipt.transactionId;
   }
-  const transactionId = await postTransaction(ctx, build());
+  const transactionId = await postTransaction(ctx, await build());
   await ctx.db.insert("ledgerSubmissions", {
     userId,
     submissionId,
@@ -480,7 +541,9 @@ export async function deleteTransaction(
   ctx: Writer,
   target: EditTarget & { paymentChoice?: "keepPaid" | "reopen" },
 ) {
-  const { deltas, transaction } = await archive(ctx, target);
+  const { deltas, transaction } = await archive(ctx, target, {
+    removing: true,
+  });
   if (transaction.recurringId) {
     if (!target.paymentChoice)
       throw new ConvexError({ code: "PAYMENT_CHOICE_REQUIRED" });
@@ -506,6 +569,6 @@ export async function mergeTransactions(
   const { deltas } = await archive(ctx, other);
   await ctx.db.delete("ledgerTransactions", other.id);
   await validateDraft(ctx, draft, keep.id);
-  const { replacement } = await archive(ctx, keep, deltas);
+  const { replacement } = await archive(ctx, keep, { deltas });
   return write(ctx, draft, deltas, replacement);
 }

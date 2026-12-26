@@ -113,6 +113,11 @@ export const edit = v.union(
     tags: metadata.tags,
   }),
 );
+export const debtFields = {
+  creditor: text,
+  type: v.union(v.literal("personal"), v.literal("bank"), v.literal("card")),
+  nextDueOn: nullable,
+};
 export const ledgerTables = {
   accounts: defineTable({
     userId,
@@ -124,6 +129,7 @@ export const ledgerTables = {
   ledgerAccounts: defineTable({
     userId,
     ...account,
+    debt: v.optional(v.object({ ...debtFields, openedOn: text })),
     institution: optional,
     name: text,
     purpose: optional,
@@ -136,10 +142,12 @@ export const ledgerTables = {
     userId,
     version: v.optional(v.number()),
     ...header,
+    debtId: v.optional(accountId),
     createdAt: v.number(),
     legacyId: optional,
   })
     .index("by_user_day", ["userId", "occurredOn"])
+    .index("by_user_debt_day", ["userId", "debtId", "occurredOn"])
     .index("by_user_legacy", ["userId", "legacyId"]),
   ledgerEntries: defineTable({
     userId,
@@ -156,6 +164,7 @@ export const ledgerTables = {
       "occurredOn",
     ])
     .index("by_user_movement_month", ["userId", "movementMonth", "occurredOn"])
+    .index("by_user_account_role", ["userId", "accountId", "role"])
     .index("by_user_account_day", ["userId", "accountId", "occurredOn"])
     .index("by_user_day", ["userId", "occurredOn"]),
   ledgerExternalIds: defineTable({ userId, ...external, transactionId })

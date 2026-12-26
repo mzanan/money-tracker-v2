@@ -9,11 +9,13 @@
  */
 
 import type * as crons from "../crons.js";
+import type * as debts from "../debts.js";
 import type * as functions from "../functions.js";
 import type * as ledger from "../ledger.js";
 import type * as ledgerSchema from "../ledgerSchema.js";
 import type * as model_accounts from "../model/accounts.js";
 import type * as model_amounts from "../model/amounts.js";
+import type * as model_debts from "../model/debts.js";
 import type * as model_ledgerRead from "../model/ledgerRead.js";
 import type * as model_ledgerWrite from "../model/ledgerWrite.js";
 import type * as model_operations from "../model/operations.js";
@@ -43,11 +45,13 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   crons: typeof crons;
+  debts: typeof debts;
   functions: typeof functions;
   ledger: typeof ledger;
   ledgerSchema: typeof ledgerSchema;
   "model/accounts": typeof model_accounts;
   "model/amounts": typeof model_amounts;
+  "model/debts": typeof model_debts;
   "model/ledgerRead": typeof model_ledgerRead;
   "model/ledgerWrite": typeof model_ledgerWrite;
   "model/operations": typeof model_operations;

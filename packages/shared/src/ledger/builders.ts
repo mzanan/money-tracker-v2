@@ -28,7 +28,7 @@ export function minorOf(money: Money, scaleOf: ScaleOf): number {
   return toMinor(money.amount, scale);
 }
 
-function line(
+export function line(
   account: AccountRef,
   amount: number,
   role: LedgerEntryRole,

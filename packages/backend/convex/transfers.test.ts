@@ -583,8 +583,21 @@ it("never replaces a separate EUR fee with an implied USD withdrawal fee", async
     expectedVersion: 2,
     operation: adjusted,
   });
-  expect((await balances()).map((row) => row.balance)).toEqual(
-    expect.arrayContaining([-10000n, 9900n, 0n]),
+  const after = await balances();
+  expect(after).toHaveLength(2);
+  expect(after).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        accountId: transfer.accountId,
+        currency: "USD",
+        balance: -10000n,
+      }),
+      expect.objectContaining({
+        accountId: transfer.destinationId,
+        currency: "USD",
+        balance: 9900n,
+      }),
+    ]),
   );
 });
 

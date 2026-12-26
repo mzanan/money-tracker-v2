@@ -1,6 +1,10 @@
 import { it, expect, vi, afterEach } from "vitest";
+import { storageScale } from "@money-tracker/shared/ledger/currencies";
+import { buildMovements } from "@money-tracker/shared/ledger/movements";
+import { periodTotals } from "@money-tracker/shared/ledger/scope";
 import { api, internal } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
+import { opening, split } from "./testing/debts.fixture";
 import { expense, postNew, raw, seed } from "./testing/ledger.fixture";
 afterEach(() => {
   vi.useRealTimers();
@@ -49,6 +53,85 @@ it.each([
     }
   },
 );
+
+it("reconciles shared fees after correcting a purchase and reversing an earlier debt payment", async () => {
+  vi.useFakeTimers();
+  const { t, asAlice: user } = await setup();
+  const accountId = await user.mutation(api.ledger.createAccount, {
+    name: "Cash",
+    currencies: ["USD"],
+  });
+  const usd = (amount: bigint) => ({ currency: "USD", amount });
+  await postNew(user, {
+    kind: "opening",
+    accountId,
+    occurredOn: opening.input.occurredOn,
+    money: usd(100000n),
+  });
+  const { debtId } = await user.mutation(api.debts.open, {
+    ...opening,
+    input: { ...opening.input, interest: 1500n, fees: 300n },
+  });
+  const purchaseInput = {
+    kind: "expense" as const,
+    accountId,
+    occurredOn: split.occurredOn,
+    money: usd(1400n),
+    fee: usd(100n),
+  };
+  const purchase = await postNew(user, purchaseInput);
+  const pay = (
+    submissionId: string,
+    bookedInterest: bigint,
+    bookedFees: bigint,
+  ) =>
+    user.mutation(api.debts.pay, {
+      submissionId,
+      input: { ...split, debtId, accountId, bookedInterest, bookedFees },
+    });
+  const first = await pay("first", 1000n, 200n);
+  const second = await pay("second", 500n, 100n);
+  async function check(kind: "incremental" | "weekly") {
+    await t.mutation(internal.model.reconcile[kind], {});
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await t.run(async ({ db }) => {
+      expect(await db.query("reconcileFindings").collect()).toEqual([]);
+      expect(await db.query("reconcileMarks").collect()).toEqual([]);
+    });
+    const { debts, netWorthByCurrency } = await user.query(
+      api.debts.balances,
+      {},
+    );
+    const [cash] = await user.query(api.ledger.balances, {});
+    const month = await user.query(api.ledger.month, { month: "2026-02" });
+    const rows = buildMovements(month, storageScale);
+    return {
+      cash: cash.balance,
+      debt: debts[0],
+      worth: netWorthByCurrency[0].amount,
+      expenseUsd: periodTotals(rows, "all", "USD", {}).expense,
+    };
+  }
+  expect(await check("incremental")).toMatchObject({
+    cash: 68500n,
+    debt: { principal: 76000n, total: 76000n },
+    worth: -7500n,
+    expenseUsd: 57,
+  });
+  await user.mutation(api.ledger.replace, {
+    id: purchase,
+    expectedVersion: 1,
+    operation: { ...purchaseInput, money: usd(2200n), fee: usd(300n) },
+  });
+  await user.mutation(api.ledger.remove, { id: first, expectedVersion: 1 });
+  expect(await pay("second", 500n, 100n)).toBe(second);
+  expect(await check("weekly")).toMatchObject({
+    cash: 82500n,
+    debt: { principal: 88000n, interest: 1000n, fees: 200n, total: 89200n },
+    worth: -6700n,
+    expenseUsd: 49,
+  });
+});
 
 it("repairs totals, reports imbalance without changing entries, and sweeps unmarked months", async () => {
   vi.useFakeTimers();
