@@ -16,6 +16,7 @@ export interface MovementLine {
 export type MovementExternalRef = ExternalRef;
 
 export interface Movement {
+  debtId?: string;
   id: string;
   version: number;
   occurredOn: string;

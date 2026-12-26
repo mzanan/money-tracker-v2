@@ -210,6 +210,7 @@ export function exchangeSides(
 }
 
 export function simpleFlow(movement: Movement): SimpleFlow | null {
+  if (movement.debtId) return null;
   const type = movementType(movement);
   if (type !== "income" && type !== "expense") return null;
   const assets = principalAssetLines(movement);

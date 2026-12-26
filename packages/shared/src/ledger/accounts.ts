@@ -4,6 +4,7 @@ import type { LedgerAccountKind, TransactionKind } from "./constants";
 export const LEDGER_KEYS = {
   uncategorized: "uncategorized",
   fees: "fees",
+  interest: "interest",
   fx: "fx",
   pendingOrigin: "pending-origin",
   transit: "in-transit",
@@ -54,6 +55,7 @@ export function openingRef(currency: string): AccountRef {
 const SYSTEM_ACCOUNT_NAMES: Record<string, string> = {
   [`expense|${LEDGER_KEYS.uncategorized}`]: "Uncategorized",
   [`income|${LEDGER_KEYS.uncategorized}`]: "Uncategorized income",
+  [`expense|${LEDGER_KEYS.interest}`]: "Interest",
   [`expense|${LEDGER_KEYS.fees}`]: "Fees",
   [`bridge|${LEDGER_KEYS.fx}`]: "Currency exchange",
   [`pending|${LEDGER_KEYS.pendingOrigin}`]: "Pending origin",

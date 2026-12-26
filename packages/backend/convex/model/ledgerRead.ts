@@ -10,6 +10,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { aggregate, minor } from "./amounts";
 import { currentVersion } from "./versions";
+export type StoredDraft = LedgerDraft & { debtId?: Id<"ledgerAccounts"> };
 type Db = QueryCtx["db"];
 function checkMonth(month: string) {
   if (!validDay(month + "-01")) throw new Error("Invalid month");
@@ -120,6 +121,7 @@ async function readRecord(
   return {
     transaction: {
       id,
+      ...(transaction.debtId && { debtId: transaction.debtId }),
       version: currentVersion(transaction),
       occurredOn: transaction.occurredOn,
       occurredAt: transaction.occurredAt,
@@ -189,7 +191,7 @@ export async function readDraft(
   const accounts = await accountsFor(db, userId, [row]);
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const { id: transactionId, version, ...header } = row.transaction;
-  const draft: LedgerDraft = {
+  const draft: StoredDraft = {
     ...header,
     externalRefs: row.externalRefs,
     lines: row.entries.map(
