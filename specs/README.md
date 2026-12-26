@@ -1,11 +1,10 @@
 # Money Tracker v2: specs
 
-Rebuild of Money Tracker on Convex, for a web client now and a React Native client later. This folder is the work queue. One spec is one branch and one review.
+Rebuild of Money Tracker on Convex, with web and React Native clients in parallel. This folder is the work queue. One spec is one branch and one review.
 
 ## Who runs a spec and how
 
-- Executor: Claude Opus in a Claude Code session opened in this repo (`~/Documents/projects/personal/money-tracker-v2`). One spec per session, `/clear` between specs.
-- Opening prompt: `Execute specs/NN-name.md. Read specs/README.md first and restate the fixed decisions before touching code.`
+- Follow the [parallel work guide](coordination.md) for ITS-31, ITS-32 and ITS-33. Use its opening prompt and keep each assignment in its own worktree.
 - Before coding, the executor reads: this file, the spec, `~/Documents/projects/personal/CLAUDE.md` (code standard), the vault project folder `personal-brain/01-Projects/02-money-tracker/` (`context.md` Decisions, `tasks.md` Open).
 - Each spec lists: goal, inputs to read, files to create, what not to touch, steps that need Matias, definition of done, verify commands.
 - Branch: `feat/<spec-name>` off `main`. Commits in English, no Co-Authored-By. Commit, push, PR and merge need Matias: the executor stops and asks for the commit OK, and hands him the push, PR and merge commands only after the `/ship-pr` gates pass on the full branch diff.
@@ -17,7 +16,7 @@ Rebuild of Money Tracker on Convex, for a web client now and a React Native clie
 - Backend: Convex Cloud, free plan, production deployment in Sydney (`aws-ap-southeast-2`). It is the only backend for web and mobile and replaces Neon.
 - Auth: Clerk with `ConvexProviderWithClerk`. Google sign-in.
 - User isolation lives in code: every function goes through the builders in `packages/backend/convex/functions.ts`, raw builders are banned by ESLint, and a two-user suite covers every public function.
-- One repo, pnpm workspace + Turborepo: `apps/web` (Next.js), `apps/mobile` (Expo, postponed, not scaffolded yet), `packages/backend` (Convex), `packages/shared` (pure TypeScript, no React, no Convex imports).
+- One repo, pnpm workspace + Turborepo: `apps/web` (Next.js), `apps/mobile` (Expo, ITS-33), `packages/backend` (Convex), `packages/shared` (pure TypeScript, no React, no Convex imports).
 - No Redis. No TanStack Query for server data: the Convex client holds server data in memory. Zustand only for UI state. Nothing financial is persisted on the device.
 - Ledger: double entry. One model function is the only write path. Amounts are integer minor units stored as `v.int64()`.
 - Scheduled jobs (FX rates, Bybit sync) and the AI agent run on Convex.
@@ -89,6 +88,8 @@ Test an empty dashboard, a first expense, partial data and a full history. Expla
 
 ## Queue
 
+As of 2026-12-25, ITS-31 extends the ledger with basic debt before 05. Only the principal portion of a payment reduces outstanding principal. ITS-32 ports the read-only account view against 04 while the rest of 10 still depends on 05. ITS-33 starts Expo against 02 and 04. Both first-time and returning Google users are supported via the [sign-in upsert](02-auth-isolation.md). These assignments supersede the earlier mobile deferral.
+
 | #   | Spec                    | Scope                                                                                    | Depends on | Status           |
 | --- | ----------------------- | ---------------------------------------------------------------------------------------- | ---------- | ---------------- |
 | 01  | `01-workspace.md`       | Repo, pnpm workspace, Turborepo, lint, empty packages, CI checks                         | none       | done (`a6cd5ad`) |
@@ -110,4 +111,3 @@ Implementation specs 05 to 12 are written one at a time, when the spec they depe
 
 - Per-operation exchange rate: store the amount the bank debited next to the amount spent, mark estimated debits, and add a "close against the bank balance" flow that corrects the estimated ones. Verify pending versus final debits and partial or duplicate payment alerts.
 - Whether the AI may record movements on its own with undo.
-- Mobile app: postponed since 2026-12-14.
