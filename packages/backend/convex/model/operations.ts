@@ -1,4 +1,4 @@
-import { ConvexError, convexToJson, type Infer } from "convex/values";
+import { type Infer } from "convex/values";
 import {
   crossCurrencyFlowLines,
   feeLines,
@@ -115,24 +115,11 @@ export function buildDraft(input: Operation): LedgerDraft {
   return { ...header, lines: [...lines, ...fees] };
 }
 
-async function operationFingerprint(operation: Operation) {
-  const content = new TextEncoder().encode(
-    JSON.stringify(convexToJson(operation)),
-  );
-  const digest = await crypto.subtle.digest("SHA-256", content);
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 export async function postOperation(
   ctx: Writer,
   { submissionId, operation }: { submissionId: string; operation: Operation },
 ) {
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(submissionId))
-    throw new ConvexError({ code: "INVALID_SUBMISSION_ID" });
-  const fingerprint = await operationFingerprint(operation);
-  return postSubmission(ctx, { submissionId, fingerprint }, () =>
+  return postSubmission(ctx, submissionId, operation, () =>
     buildDraft(operation),
   );
 }

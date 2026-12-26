@@ -67,7 +67,7 @@ it("protects the corrected amount from a stale note or deletion and accepts a fr
     id,
     expectedVersion: saved.version,
   });
-  expect(await balance()).toBe(0n);
+  expect(await user.query(api.ledger.balances, {})).toEqual([]);
 });
 
 it("allows just one of two simultaneous edits to a movement, even with the same timestamp", async () => {

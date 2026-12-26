@@ -1,5 +1,6 @@
 export const LEDGER_ACCOUNT_KINDS = [
   "asset",
+  "liability",
   "expense",
   "income",
   "bridge",
@@ -10,6 +11,7 @@ export const LEDGER_ACCOUNT_KINDS = [
 export const LEDGER_ENTRY_ROLES = [
   "amount",
   "fee",
+  "interest",
   "spread",
   "withdrawal",
 ] as const;
@@ -46,6 +48,7 @@ export interface LedgerEntry {
   legacyTxId: string | null;
 }
 export interface LedgerTransaction {
+  debtId?: string;
   id: string;
   version: number;
   occurredOn: string;
