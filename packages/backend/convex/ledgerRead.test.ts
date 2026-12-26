@@ -4,6 +4,8 @@ import { setup } from "./testing/harness.fixture";
 import { day, postNew } from "./testing/ledger.fixture";
 import type { Id } from "./_generated/dataModel";
 import { readBalances, readMonth, totalsIn } from "./model/ledgerRead";
+import { debtBalances, debtHistory } from "./model/debts";
+import { opening } from "./testing/debts.fixture";
 import type { QueryCtx } from "./_generated/server";
 const create = (h: Awaited<ReturnType<typeof setup>>, name = "wise") =>
   h.asBob.mutation(api.ledger.createAccount, { name, currencies: [] });
@@ -23,6 +25,11 @@ function metered(db: QueryCtx["db"]) {
         if (typeof fn !== "function") return fn;
         return (...args: unknown[]) => {
           const result = fn.apply(target, args);
+          if (key === "next")
+            return result.then((step: IteratorResult<unknown>) => {
+              if (!step.done) reads++;
+              return step;
+            });
           if (key === "paginate")
             return result.then((value: { page: unknown[] }) => {
               reads += value.page.length;
@@ -47,6 +54,53 @@ function metered(db: QueryCtx["db"]) {
   }
   return { db: wrap(db), count: () => reads };
 }
+
+it("bounds a debt history page and measures balance reads across 60 months", async () => {
+  const h = await setup();
+  const accountId = await create(h);
+  const { debtId } = await h.asBob.mutation(api.debts.open, {
+    ...opening,
+    input: { ...opening.input, interest: 2400n, fees: 480n },
+  });
+  for (let i = 0; i < 240; i++) {
+    const occurredOn = new Date(Date.UTC(2026, Math.floor(i / 4), 15))
+      .toISOString()
+      .slice(0, 10);
+    await h.asBob.mutation(api.debts.pay, {
+      submissionId: "payment-" + i,
+      input: {
+        accountId,
+        debtId,
+        occurredOn,
+        currency: "USD",
+        principal: 100n,
+        interest: 10n,
+        fees: 2n,
+        bookedInterest: 10n,
+        bookedFees: 2n,
+      },
+    });
+  }
+  await h.t.run(async (ctx) => {
+    const user = await ctx.db.get("users", h.bobId);
+    if (!user) throw new Error("Missing test user");
+    const balances = metered(ctx.db);
+    const result = await debtBalances({ ...ctx, user, db: balances.db });
+    expect(result.debts).toMatchObject([{ principal: 76000n, total: 76000n }]);
+    expect(result.netWorthByCurrency).toEqual([
+      { currency: "USD", amount: -102880n },
+    ]);
+    expect(balances.count()).toBe(2 + 2 * 60 + 2 * 241);
+    const history = metered(ctx.db);
+    const page = await debtHistory(
+      { ...ctx, user, db: history.db },
+      { debtId },
+    );
+    expect(page.movements).toHaveLength(24);
+    expect(page.nextCursor).toBeTruthy();
+    expect(history.count()).toBeLessThanOrEqual(1 + 24 * (1 + 4 + 2));
+  });
+}, 30000);
 it("reads only asset months and the requested movement month at 1200 posts", async () => {
   const h = await setup();
   const accountId = await create(h);
