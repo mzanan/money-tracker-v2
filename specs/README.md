@@ -1,13 +1,15 @@
 # Money Tracker v2: specs
 
-Rebuild of Money Tracker on Convex, with web and React Native clients in parallel. This folder is the work queue. One spec is one branch and one review.
+Money Tracker uses Convex for web and React Native. The private v1 beta (ITS-34) takes priority. Finish only authorized work before pausing v2. An assignment alone does not start work or change the state of any chat.
+
+For ITS-31, ITS-32, ITS-33 and ITS-39, consult `specs/coordination.md`. For mobile also read `specs/mobile-accounts.md`. If these files are missing from an older worktree, use the docs branch or the main checkout at `~/Documents/projects/personal/money-tracker-v2/specs/`.
 
 ## Who runs a spec and how
 
-- Follow the [parallel work guide](coordination.md) for ITS-31, ITS-32 and ITS-33. Use its opening prompt and keep each assignment in its own worktree.
-- Before coding, the executor reads: this file, the spec, `~/Documents/projects/personal/CLAUDE.md` (code standard), the vault project folder `personal-brain/01-Projects/02-money-tracker/` (`context.md` Decisions, `tasks.md` Open).
-- Each spec lists: goal, inputs to read, files to create, what not to touch, steps that need Matias, definition of done, verify commands.
-- Branch: `feat/<spec-name>` off `main`. Commits in English, no Co-Authored-By. Commit, push, PR and merge need Matias: the executor stops and asks for the commit OK, and hands him the push, PR and merge commands only after the `/ship-pr` gates pass on the full branch diff.
+- Treat web v1 as the only design reference. Keep Expo work on `feat/expo-foundation`. For ITS-33 and ITS-39, verify one approved flow at a time with fictional data in the actual components. Compare running screens before and after integration, fix deviations, then offer Matias a working example. Record suggestions separately without applying them.
+- Before coding, read this index, the assigned spec, the personal code standard and the project decisions and open tasks in the vault.
+- Each spec lists its goal, required inputs, file ownership, scope limits, decisions for Matias, acceptance criteria and verification commands.
+- Preserve existing changes. Each commit needs explicit authorization. A specific publication request covers the steps to its stated destination. A commit alone grants no push, PR or merge. Use the assigned branch and applicable checks. Write commits in English without coauthors.
 - When a spec merges: set its row below to `merged <hash>`, add one line to the vault `tasks.md` Log tagged `[backend]`, `[web]` or `[mobile]`, and delete nothing here until the whole queue is merged.
 - A spec that hits a product or scope question, a cost, or anything it cannot undo: stop and ask Matias. Never re-open a fixed decision below.
 
@@ -82,13 +84,15 @@ A questionnaire PDF may describe a dated financial snapshot. Defer extraction un
 
 ### 10 Web client
 
+For ITS-14 and ITS-32, start from a branch of stabilized v1 after the beta. Audit one flow, capture current behavior in tests, reuse working components and connect the existing v2 backend at the data boundary. Justify any replacement. Repeat the tests and [compare the result](coordination.md#compare-every-ui-change-with-the-web) before moving on. Keep Home separate from the Dashboard redesign. The provisional v2 account page is not a design reference.
+
 Design first use for a fresh start and an imported history. Allow users to skip questions about debt and emergency savings. The manual path works independently of 09. Enable the history path once 09 supports the selected format.
 
 Test an empty dashboard, a first expense, partial data and a full history. Explain what changed and show the underlying movements when evidence permits. Label forecasts and give a concrete next step when information is missing. Preserve the existing balance and currency checks. In an unguided trial with three people, including someone who does not travel, record whether each can explain one useful finding and a next action.
 
 ## Queue
 
-As of 2026-12-25, ITS-31 extends the ledger with basic debt before 05. Only the principal portion of a payment reduces outstanding principal. ITS-32 ports the read-only account view against 04 while the rest of 10 still depends on 05. ITS-33 starts Expo against 02 and 04. Both first-time and returning Google users are supported via the [sign-in upsert](02-auth-isolation.md). These assignments supersede the earlier mobile deferral.
+ITS-31 extends the ledger with basic debt before 05. Only the principal portion of a payment reduces outstanding principal. ITS-32 covers account balances and preferences against 04 while the rest of 10 still depends on 05. [ITS-33](mobile-accounts.md) uses 02 and 04 for first-time and returning Google users, balances and preferences. [ITS-39](coordination.md#compare-every-ui-change-with-the-web) verifies the UI against v1, web first and then RN. ITS-16 covers future mobile scope and subscription decisions separately.
 
 | #   | Spec                    | Scope                                                                                    | Depends on | Status           |
 | --- | ----------------------- | ---------------------------------------------------------------------------------------- | ---------- | ---------------- |
@@ -101,7 +105,7 @@ As of 2026-12-25, ITS-31 extends the ledger with basic debt before 05. Only the 
 | 07  | backups                 | Daily encrypted `npx convex export` from GitHub Actions, restore rehearsal               | 02         | not written      |
 | 08  | scheduled jobs          | FX rates cron, Bybit sync per user, iCal feed as an HTTP action                          | 03, 04     | not written      |
 | 09  | imports                 | External history, CSV and sheets, reconciliation and screenshot extraction               | 03         | not written      |
-| 10  | web client              | First use and dashboard redesign in `apps/web` with `useQuery`                           | 05         | not written      |
+| 10  | web client              | Adapt v1 by module, first use and separate Dashboard redesign                            | 05         | not written      |
 | 11  | AI agent                | `@convex-dev/agent` chat with typed tools over the same model functions                  | 05         | not written      |
 | 12  | cutover                 | Final import, parity, DNS switch, Neon read-only                                         | all        | not written      |
 
