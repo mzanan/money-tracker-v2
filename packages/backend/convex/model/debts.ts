@@ -1,5 +1,11 @@
 import { v, type Infer } from "convex/values";
-import { debtLines } from "@money-tracker/shared/ledger/debts";
+import {
+  debtMovement,
+  debtOpeningLines,
+  debtPaymentLines,
+  netWorthByCurrency,
+  outstandingDebt,
+} from "@money-tracker/shared/ledger/debts";
 import { emptyDraft, validDay } from "@money-tracker/shared/ledger/posting";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
@@ -30,7 +36,11 @@ async function ownedDebt(ctx: Reader, id: Id<"ledgerAccounts">) {
   const account = await requireOwned(ctx, "ledgerAccounts", id);
   if (account.kind !== "liability" || !account.debt)
     throw new Error("Unknown debt");
-  return { key: account.key, currency: account.currency, debt: account.debt };
+  return {
+    key: account.key,
+    currency: account.currency,
+    openedOn: account.debt.openedOn,
+  };
 }
 
 export async function openDebt(
@@ -58,7 +68,7 @@ export async function openDebt(
       return {
         ...emptyDraft(occurredOn),
         debtId,
-        lines: debtLines(ref, occurredOn, input),
+        lines: debtOpeningLines(ref, occurredOn, input),
       };
     },
   );
@@ -80,7 +90,7 @@ async function outstanding(ctx: Reader, id: Id<"ledgerAccounts">) {
       .withIndex("by_user_account_role", (q) =>
         q.eq("userId", userId).eq("accountId", id).eq("role", role),
       ))
-      amount -= entry.amount;
+      amount += entry.amount;
     return amount;
   }
   const [balance, interest, fees] = await Promise.all([
@@ -88,12 +98,8 @@ async function outstanding(ctx: Reader, id: Id<"ledgerAccounts">) {
     charges("interest"),
     charges("fee"),
   ]);
-  return {
-    principal: -balance - interest - fees,
-    interest,
-    fees,
-    total: -balance,
-  };
+  if (balance === null) throw new Error("Missing debt balance");
+  return outstandingDebt(balance, interest, fees);
 }
 
 export function payDebt(
@@ -108,39 +114,10 @@ export function payDebt(
     submissionId,
     { kind: "debtPayment", input },
     async () => {
-      const {
-        debtId,
-        accountId,
-        occurredOn,
-        currency,
-        bookedInterest = BigInt(0),
-        bookedFees = BigInt(0),
-      } = input;
+      const { debtId, occurredOn } = input;
       const account = await ownedDebt(ctx, debtId);
-      if (account.currency !== currency || occurredOn < account.debt.openedOn)
-        throw new Error("Invalid debt currency or date");
       const remaining = await outstanding(ctx, debtId);
-      if (
-        (input.interest > BigInt(0) &&
-          remaining.interest > BigInt(0) &&
-          input.bookedInterest === undefined) ||
-        (input.fees > BigInt(0) &&
-          remaining.fees > BigInt(0) &&
-          input.bookedFees === undefined)
-      )
-        throw new Error("Specify previously booked charges");
-      if (
-        input.principal > remaining.principal ||
-        bookedInterest > remaining.interest ||
-        bookedFees > remaining.fees
-      )
-        throw new Error("Payment exceeds outstanding debt");
-      const lines = debtLines(
-        { kind: "liability", key: account.key, currency },
-        occurredOn,
-        input,
-        { accountId, bookedInterest, bookedFees },
-      );
+      const lines = debtPaymentLines(account, input, remaining);
       return { ...emptyDraft(occurredOn), debtId, lines };
     },
   );
@@ -148,12 +125,7 @@ export function payDebt(
 
 export async function debtBalances(ctx: Reader) {
   const debts = [];
-  const totals = new Map<string, bigint>();
-  function add(currency: string, value: bigint) {
-    totals.set(currency, (totals.get(currency) ?? BigInt(0)) + value);
-  }
-  for (const asset of await readBalances(ctx.db, ctx.user._id))
-    add(asset.currency, asset.balance);
+  const assets = await readBalances(ctx.db, ctx.user._id);
   for await (const row of ctx.db
     .query("ledgerAccounts")
     .withIndex("by_user_identity", (q) =>
@@ -167,8 +139,8 @@ export async function debtBalances(ctx: Reader) {
       ...row.debt,
       ...balance,
     });
-    add(row.currency, -balance.total);
   }
+  const totals = netWorthByCurrency(assets, debts);
   return {
     debts,
     netWorthByCurrency: Array.from(totals, ([currency, value]) => ({
@@ -192,27 +164,13 @@ export async function debtHistory(
     .paginate({ cursor: cursor ?? null, numItems: 24 });
   const movements = await Promise.all(
     page.page.map(async (row) => {
-      const { draft } = await readDraft(ctx.db, userId, row);
-      const parts = {
-        principal: BigInt(0),
-        interest: BigInt(0),
-        fees: BigInt(0),
-        change: BigInt(0),
-        expense: BigInt(0),
+      const { draft, expectedVersion } = await readDraft(ctx.db, userId, row);
+      return {
+        transactionId: row._id,
+        version: expectedVersion,
+        occurredOn: row.occurredOn,
+        ...debtMovement(draft.lines),
       };
-      for (const { account, amount, role } of draft.lines) {
-        if (account.kind === "liability") parts.change -= BigInt(amount);
-        else if (account.kind === "expense") parts.expense += BigInt(amount);
-        else continue;
-        const field =
-          role === "interest"
-            ? "interest"
-            : role === "fee"
-              ? "fees"
-              : "principal";
-        parts[field] += BigInt(Math.abs(amount));
-      }
-      return { transactionId: row._id, occurredOn: row.occurredOn, ...parts };
     }),
   );
   return { movements, nextCursor: page.isDone ? null : page.continueCursor };

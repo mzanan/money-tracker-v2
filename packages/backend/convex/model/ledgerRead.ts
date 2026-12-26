@@ -43,6 +43,7 @@ export async function accountBalance(
       q.eq("userId", userId).eq("accountId", accountId),
     )
     .collect();
+  if (!rows.length) return null;
   return aggregate(rows.reduce((sum, row) => sum + row.sum, BigInt(0)));
 }
 export async function readBalances(db: Db, userId: Id<"users">) {
@@ -52,9 +53,10 @@ export async function readBalances(db: Db, userId: Id<"users">) {
       q.eq("userId", userId).eq("kind", "asset"),
     )
     .collect();
-  return Promise.all(
+  const balances = await Promise.all(
     accounts.map(async (account) => {
       const balance = await accountBalance(db, userId, account._id);
+      if (balance === null) return null;
       const accountId = db.normalizeId("accounts", account.key);
       if (!accountId) throw new Error("Asset without a visible account");
       return {
@@ -65,6 +67,7 @@ export async function readBalances(db: Db, userId: Id<"users">) {
       };
     }),
   );
+  return balances.filter((row) => row !== null);
 }
 type Tx = Id<"ledgerTransactions">;
 type TransactionSource = Tx | Doc<"ledgerTransactions">;

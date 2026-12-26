@@ -1,14 +1,8 @@
-import { expect, it } from "vitest";
-import { storageScale } from "@money-tracker/shared/ledger/currencies";
-import {
-  assetLines,
-  buildMovements,
-} from "@money-tracker/shared/ledger/movements";
-import { periodTotals } from "@money-tracker/shared/ledger/scope";
+import { assert, expect, it } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { setup, type Harness } from "./testing/harness.fixture";
-import { opening, split } from "./testing/isolation/debts.fixture";
+import { debtMonth, opening, split } from "./testing/debts.fixture";
 import { day, postNew } from "./testing/ledger.fixture";
 
 async function fund(
@@ -164,18 +158,7 @@ async function yearEndAccounts() {
       fees: 50n,
     },
   });
-  async function report(month: string) {
-    const rows = await user.query(api.ledger.month, { month });
-    const totals = await user.query(api.ledger.monthTotals, { month });
-    const movements = buildMovements(rows, storageScale);
-    return {
-      payments: movements.filter(
-        (m) => m.debtId === debtId && assetLines(m).length,
-      ),
-      expense: periodTotals(movements, "all", "USD", {}).expense,
-      liability: totals.find((row) => row.accountId === debtId)?.sum,
-    };
-  }
+  const report = (month: string) => debtMonth(user, debtId, month);
   return { user, accountId, deposit, debtId, dec, jan, report };
 }
 
@@ -254,7 +237,14 @@ it("keeps the local reporting day when reversing a prior payment across New Year
     "STALE_VERSION",
   );
   expect(await snapshot(user)).toEqual(paid);
-  await user.mutation(api.ledger.remove, { id, expectedVersion: 2 });
+  const history = await user.query(api.debts.history, { debtId });
+  const edited = history.movements.find((m) => m.transactionId === id);
+  assert.isDefined(edited);
+  expect(edited.version).toBe(2);
+  await user.mutation(api.ledger.remove, {
+    id,
+    expectedVersion: edited.version,
+  });
   expect(await report("2026-12")).toEqual({
     payments: [],
     expense: 0,

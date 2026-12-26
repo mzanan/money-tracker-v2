@@ -4,7 +4,7 @@ import { buildMovements } from "@money-tracker/shared/ledger/movements";
 import { periodTotals } from "@money-tracker/shared/ledger/scope";
 import { api, internal } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
-import { opening, split } from "./testing/isolation/debts.fixture";
+import { opening, split } from "./testing/debts.fixture";
 import { expense, postNew, raw, seed } from "./testing/ledger.fixture";
 afterEach(() => {
   vi.useRealTimers();

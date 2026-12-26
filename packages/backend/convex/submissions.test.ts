@@ -75,7 +75,7 @@ it("never undoes an edit or recreates a deleted expense on a late retry", async 
   expect(deleted.receipts).toEqual(edited.receipts);
   expect(deleted.transactions).toHaveLength(0);
   await expect(send()).rejects.toThrow("SUBMISSION_REMOVED");
-  expect(await balance()).toBe(0n);
+  expect(await user.query(api.ledger.balances, {})).toEqual([]);
   expect(await snapshot()).toEqual(deleted);
 });
 

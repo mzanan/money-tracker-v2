@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { api } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { setup, type Harness } from "./testing/harness.fixture";
-import { opening, split } from "./testing/isolation/debts.fixture";
+import { debtMonth, opening, split } from "./testing/debts.fixture";
 import { day, postNew } from "./testing/ledger.fixture";
 
 async function wallet(user: Harness["asAlice"], details = opening.input) {
@@ -13,7 +14,7 @@ async function wallet(user: Harness["asAlice"], details = opening.input) {
     kind: "opening",
     accountId,
     occurredOn: day,
-    money: { currency: "USD", amount: opening.input.principal },
+    money: { currency: "USD", amount: details.principal },
   });
   const { debtId, transactionId } = await user.mutation(api.debts.open, {
     ...opening,
@@ -30,6 +31,19 @@ async function wallet(user: Harness["asAlice"], details = opening.input) {
     return { balances, debts, netWorthByCurrency, movements };
   }
   return { input, read, transactionId };
+}
+
+async function expectSingleReversal(
+  user: Harness["asAlice"],
+  id: Id<"ledgerTransactions">,
+) {
+  const reverse = () =>
+    user.mutation(api.ledger.remove, { id, expectedVersion: 1 });
+  const results = await Promise.allSettled([reverse(), reverse()]);
+  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  expect(
+    results.find((r) => r.status === "rejected")?.reason.message,
+  ).toContain("Unknown transaction");
 }
 
 it("creates one liability and one debit when two devices submit the same requests", async () => {
@@ -52,15 +66,90 @@ it("creates one liability and one debit when two devices submit the same request
       { transactionId: id, change: -12000n, expense: 3000n },
     ],
   });
-  const reverse = () =>
-    asAlice.mutation(api.ledger.remove, { id, expectedVersion: 1 });
-  const results = await Promise.allSettled([reverse(), reverse()]);
-  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-  expect(
-    results.find((r) => r.status === "rejected")?.reason.message,
-  ).toContain("Unknown transaction");
+  await expectSingleReversal(asAlice, id);
   await expect(pay()).rejects.toThrow("SUBMISSION_REMOVED");
   expect(await read()).toEqual(before);
+});
+
+it("reverses the middle payment once and preserves a later retry after booked charges reopen", async () => {
+  const { asAlice: user } = await setup();
+  const { input, read, transactionId } = await wallet(user, {
+    ...opening.input,
+    principal: 10000n,
+    interest: 500n,
+    fees: 125n,
+  });
+  const payment = { ...input, principal: 2000n, interest: 400n, fees: 100n };
+  const first = await user.mutation(api.debts.pay, {
+    submissionId: "first",
+    input: { ...payment, bookedInterest: 200n, bookedFees: 50n },
+  });
+  const second = {
+    submissionId: "second",
+    input: {
+      ...payment,
+      occurredOn: "2026-02-02",
+      bookedInterest: 300n,
+      bookedFees: 75n,
+    },
+  };
+  const middle = await user.mutation(api.debts.pay, second);
+  const third = {
+    submissionId: "third",
+    input: { ...payment, occurredOn: "2026-02-03" },
+  };
+  const last = await user.mutation(api.debts.pay, third);
+
+  const report = async () => ({
+    ...(await read()),
+    ...(await debtMonth(user, input.debtId, "2026-02")),
+  });
+  const paid = await report();
+  expect(paid).toMatchObject({
+    balances: [{ balance: 2500n }],
+    debts: [{ principal: 4000n, interest: 0n, fees: 0n, total: 4000n }],
+    netWorthByCurrency: [{ currency: "USD", amount: -1500n }],
+    movements: [
+      { transactionId, change: 10625n, expense: 0n },
+      { transactionId: first, change: -2250n, expense: 250n },
+      { transactionId: middle, change: -2375n, expense: 125n },
+      {
+        transactionId: last,
+        principal: 2000n,
+        interest: 400n,
+        fees: 100n,
+        change: -2000n,
+        expense: 500n,
+      },
+    ],
+    expense: 8.75,
+    liability: 6625n,
+  });
+
+  await expectSingleReversal(user, middle);
+  const reversed = await report();
+  expect(reversed).toMatchObject({
+    balances: [{ balance: 5000n }],
+    debts: [{ principal: 6000n, interest: 300n, fees: 75n, total: 6375n }],
+    netWorthByCurrency: [{ currency: "USD", amount: -1375n }],
+    movements: paid.movements.filter((m) => m.transactionId !== middle),
+    expense: 7.5,
+    liability: 4250n,
+  });
+  await expect(user.mutation(api.debts.pay, second)).rejects.toThrow(
+    "SUBMISSION_REMOVED",
+  );
+  await expect(
+    user.mutation(api.debts.pay, { ...third, submissionId: "new" }),
+  ).rejects.toThrow("Specify previously booked charges");
+  await expect(
+    user.mutation(api.debts.pay, {
+      ...third,
+      input: { ...third.input, bookedInterest: 300n, bookedFees: 75n },
+    }),
+  ).rejects.toThrow("SUBMISSION_CONFLICT");
+  expect(await user.mutation(api.debts.pay, third)).toBe(last);
+  expect(await report()).toEqual(reversed);
 });
 
 it("rejects a racing change of split even when the total and request ID match", async () => {

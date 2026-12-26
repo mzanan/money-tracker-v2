@@ -10,7 +10,7 @@ import {
 import { storageScale } from "@money-tracker/shared/ledger/currencies";
 import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
-import { opening, split } from "./testing/isolation/debts.fixture";
+import { opening, split } from "./testing/debts.fixture";
 import { postNew, day } from "./testing/ledger.fixture";
 
 async function fixture(input = opening.input) {
@@ -195,7 +195,9 @@ it.each([
 );
 
 it("replays receipts, rejects changed requests, and reverses a payment without orphaning history", async () => {
-  const { user, payment, debtId, transactionId, balances } = await fixture();
+  const { user, payment, debtId, transactionId, balances, month } =
+    await fixture();
+  const before = await balances();
   expect(await user.mutation(api.debts.open, opening)).toEqual({
     debtId,
     transactionId,
@@ -229,15 +231,51 @@ it("replays receipts, rejects changed requests, and reverses a payment without o
     }),
   ).rejects.toThrow();
   await user.mutation(api.ledger.remove, { id, expectedVersion: 1 });
-  expect((await balances()).debts[0].principal).toBe(100000n);
   await expect(user.mutation(api.debts.pay, payment)).rejects.toThrow(
     "SUBMISSION_REMOVED",
   );
+  expect(await user.query(api.ledger.balances, {})).toEqual([]);
+  expect(await balances()).toEqual(before);
+  expect(await month()).toEqual([]);
+  expect(
+    (await user.query(api.debts.history, { debtId })).movements,
+  ).toMatchObject([{ transactionId, version: 1 }]);
   await user.mutation(api.ledger.remove, {
     id: transactionId,
     expectedVersion: 1,
   });
-  expect((await balances()).debts).toEqual([]);
+  expect(await balances()).toEqual({ debts: [], netWorthByCurrency: [] });
+});
+
+it("distinguishes how equal payments settle booked interest and fees", async () => {
+  const { user, debtId, payment, balances } = await fixture({
+    ...opening.input,
+    interest: 500n,
+    fees: 100n,
+  });
+  const input = {
+    ...payment.input,
+    principal: 2000n,
+    interest: 400n,
+    fees: 100n,
+  };
+  const splits = [
+    { bookedInterest: 300n, bookedFees: 0n },
+    { bookedInterest: 200n, bookedFees: 100n },
+  ];
+  for (const [index, booked] of splits.entries())
+    await user.mutation(api.debts.pay, {
+      submissionId: "allocation-" + index,
+      input: { ...input, ...booked },
+    });
+  const { movements } = await user.query(api.debts.history, { debtId });
+  expect(movements).toMatchObject([
+    { change: 100600n, bookedInterest: 0n, bookedFees: 0n },
+    ...splits.map((booked) => ({ ...booked, change: -2300n, expense: 200n })),
+  ]);
+  expect((await balances()).debts).toMatchObject([
+    { principal: 96000n, interest: 0n, fees: 0n },
+  ]);
 });
 
 it("rejects invalid splits, dates, currency and foreign cash without consuming the receipt", async () => {

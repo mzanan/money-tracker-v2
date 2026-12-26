@@ -114,7 +114,42 @@ it("builds postings on the server and rejects invalid requests atomically", asyn
   });
   expect((await asBob.query(api.ledger.balances, {}))[0].balance).toBe(100n);
   await asBob.mutation(api.ledger.remove, { id, expectedVersion: 2 });
-  expect((await asBob.query(api.ledger.balances, {}))[0].balance).toBe(0n);
+  expect(await asBob.query(api.ledger.balances, {})).toEqual([]);
+});
+
+it("removes only unused currencies and preserves a zero backed by real entries", async () => {
+  const { asBob, asAlice } = await setup();
+  const accountId = await asBob.mutation(api.ledger.createAccount, {
+    name: "Cash",
+    currencies: [],
+  });
+  await postNew(asBob, { ...payment(accountId), kind: "opening" });
+  await postNew(asBob, payment(accountId));
+  const before = await asBob.query(api.ledger.balances, {});
+  expect(before).toMatchObject([{ accountId, currency: "USD", balance: 0n }]);
+  for (const currency of ["USD", "EUR"]) {
+    const args = {
+      submissionId: currency,
+      operation: { ...payment(accountId, currency), occurredOn: "2026-02-03" },
+    };
+    const id = await asBob.mutation(api.ledger.post, args);
+    expect(await asBob.mutation(api.ledger.post, args)).toBe(id);
+    const target = { id, expectedVersion: 1 };
+    await expect(asAlice.mutation(api.ledger.remove, target)).rejects.toThrow(
+      "Unknown transaction",
+    );
+    await asBob.mutation(api.ledger.remove, target);
+    await expect(asBob.mutation(api.ledger.post, args)).rejects.toThrow(
+      "SUBMISSION_REMOVED",
+    );
+    expect(await asBob.query(api.ledger.balances, {})).toEqual(before);
+    expect(
+      (await asBob.query(api.ledger.month, { month: "2026-02" })).movements,
+    ).toEqual([]);
+    expect(
+      (await asBob.query(api.debts.balances, {})).netWorthByCurrency,
+    ).toEqual([{ currency: "USD", amount: 0n }]);
+  }
 });
 it("keeps import identity across public edits and supplies storage-independent movement fields", async () => {
   const h = await setup();

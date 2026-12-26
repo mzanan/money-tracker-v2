@@ -7,10 +7,73 @@ import {
 } from "./accounts";
 import { minor } from "./amounts";
 import { line } from "./builders";
+import type { PostingLine } from "./posting";
 
 export type DebtParts = { principal: bigint; interest: bigint; fees: bigint };
+type Payment = DebtParts & {
+  accountId: string;
+  occurredOn: string;
+  currency: string;
+  bookedInterest?: bigint;
+  bookedFees?: bigint;
+};
 
-export function debtLines(
+export function outstandingDebt(
+  balance: bigint,
+  interestBalance: bigint,
+  feeBalance: bigint,
+) {
+  return {
+    principal: -balance + interestBalance + feeBalance,
+    interest: -interestBalance,
+    fees: -feeBalance,
+    total: -balance,
+  };
+}
+
+export function debtPaymentLines(
+  debt: { key: string; currency: string; openedOn: string },
+  payment: Payment,
+  remaining: DebtParts,
+) {
+  const { accountId, currency, occurredOn, bookedInterest, bookedFees } =
+    payment;
+  if (currency !== debt.currency || occurredOn < debt.openedOn)
+    throw new Error("Invalid debt currency or date");
+  if (
+    (payment.interest > BigInt(0) &&
+      remaining.interest > BigInt(0) &&
+      bookedInterest === undefined) ||
+    (payment.fees > BigInt(0) &&
+      remaining.fees > BigInt(0) &&
+      bookedFees === undefined)
+  )
+    throw new Error("Specify previously booked charges");
+  const interest = bookedInterest ?? BigInt(0);
+  const fees = bookedFees ?? BigInt(0);
+  if (
+    payment.principal > remaining.principal ||
+    interest > remaining.interest ||
+    fees > remaining.fees
+  )
+    throw new Error("Payment exceeds outstanding debt");
+  return debtLines(
+    { kind: "liability", key: debt.key, currency },
+    occurredOn,
+    payment,
+    { accountId, bookedInterest: interest, bookedFees: fees },
+  );
+}
+
+export function debtOpeningLines(
+  liability: AccountRef,
+  day: string,
+  parts: DebtParts,
+) {
+  return debtLines(liability, day, parts);
+}
+
+function debtLines(
   liability: AccountRef,
   day: string,
   parts: DebtParts,
@@ -46,4 +109,42 @@ export function debtLines(
     ),
     line(feesRef(currency), minor(fees - bookedFees), "fee", day),
   ].filter((entry) => entry.amount !== 0);
+}
+
+export function debtMovement(lines: readonly PostingLine[]) {
+  const parts = {
+    principal: BigInt(0),
+    interest: BigInt(0),
+    fees: BigInt(0),
+    bookedInterest: BigInt(0),
+    bookedFees: BigInt(0),
+    change: BigInt(0),
+    expense: BigInt(0),
+  };
+  for (const { account, amount, role } of lines) {
+    const value = BigInt(amount);
+    if (account.kind === "liability") {
+      parts.change -= value;
+      if (amount > 0 && role === "interest") parts.bookedInterest += value;
+      if (amount > 0 && role === "fee") parts.bookedFees += value;
+    } else if (account.kind === "expense") parts.expense += value;
+    else continue;
+    const field =
+      role === "interest" ? "interest" : role === "fee" ? "fees" : "principal";
+    parts[field] += BigInt(Math.abs(amount));
+  }
+  return parts;
+}
+
+export function netWorthByCurrency(
+  assets: readonly { currency: string; balance: bigint }[],
+  debts: readonly { currency: string; total: bigint }[],
+) {
+  const totals = new Map<string, bigint>();
+  function add(currency: string, value: bigint) {
+    totals.set(currency, (totals.get(currency) ?? BigInt(0)) + value);
+  }
+  for (const asset of assets) add(asset.currency, asset.balance);
+  for (const debt of debts) add(debt.currency, -debt.total);
+  return totals;
 }
