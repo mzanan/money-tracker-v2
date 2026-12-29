@@ -67,6 +67,10 @@ export const isolationCases: IsolationCases = {
     await foreign(h);
     expect(await h.asAlice.query(api.ledger.balances, {})).toEqual([]);
   },
+  "ledger:balanceSummary": async (h) => {
+    await foreign(h);
+    expect(await h.asAlice.query(api.ledger.balanceSummary, {})).toEqual([]);
+  },
   "ledger:month": async (h) => {
     await foreign(h);
     expect(

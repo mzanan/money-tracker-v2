@@ -4,7 +4,7 @@ import { setup } from "./testing/harness.fixture";
 import { day, postNew } from "./testing/ledger.fixture";
 import type { Id } from "./_generated/dataModel";
 import { readBalances, readMonth, totalsIn } from "./model/ledgerRead";
-import { debtBalances, debtHistory } from "./model/debts";
+import { debtBalances, debtHistory, readBalanceSummary } from "./model/debts";
 import { opening } from "./testing/debts.fixture";
 import type { QueryCtx } from "./_generated/server";
 const create = (h: Awaited<ReturnType<typeof setup>>, name = "wise") =>
@@ -91,6 +91,18 @@ it("bounds a debt history page and measures balance reads across 60 months", asy
       { currency: "USD", amount: -102880n },
     ]);
     expect(balances.count()).toBe(2 + 2 * 60 + 2 * 241);
+    const summary = metered(ctx.db);
+    expect(await readBalanceSummary({ ...ctx, user, db: summary.db })).toEqual([
+      {
+        currency: "USD",
+        available: -26880n,
+        held: 0n,
+        debt: 76000n,
+        debtCount: 1,
+        netWorth: -102880n,
+      },
+    ]);
+    expect(summary.count()).toBe(1 + 2 + 2 * 60);
     const history = metered(ctx.db);
     const page = await debtHistory(
       { ...ctx, user, db: history.db },
@@ -115,6 +127,12 @@ it("reads only asset months and the requested movement month at 1200 posts", asy
         -100n * BigInt(i + 1),
       );
       expect(balance.count()).toBe(13);
+      const user = await ctx.db.get("users", h.bobId);
+      if (!user) throw new Error("Missing test user");
+      const summary = metered(ctx.db);
+      const rows = await readBalanceSummary({ ...ctx, user, db: summary.db });
+      expect(rows).toMatchObject([{ available: -100n * BigInt(i + 1) }]);
+      expect(summary.count()).toBe(14);
       const size = (i + 1) / 12;
       let cursor: string | null = null;
       let count = 0;

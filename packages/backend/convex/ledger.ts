@@ -12,6 +12,7 @@ import {
   listAccounts,
 } from "./model/accounts";
 import { deleteTransaction } from "./model/ledgerWrite";
+import { readBalanceSummary } from "./model/debts";
 import { readBalances, readMonth, totalsIn } from "./model/ledgerRead";
 import {
   transferSuggestions as suggestions,
@@ -75,6 +76,10 @@ export const monthTotals = userQuery({
 export const balances = userQuery({
   args: {},
   handler: (ctx) => readBalances(ctx.db, ctx.user._id),
+});
+export const balanceSummary = userQuery({
+  args: {},
+  handler: readBalanceSummary,
 });
 
 export const createAccount = userMutation({

@@ -100,7 +100,7 @@ ITS-31 extends the ledger with basic debt before 05. Only the principal portion 
 | 02  | `02-auth-isolation.md`  | Convex project, Clerk, `users` table, function builders, ESLint ban, two-user suite      | 01         | done (`f724a41`) |
 | 03  | `03-ledger-core.md`     | Ledger schema, single write function, totals, revisions, incremental reconciler          | 02         | merged `6b90229` |
 | 04  | `04-account-details.md` | Account holds, preferences, reminder payments and city stays                             | 03         | merged `2244957` |
-| 05  | screen queries          | Screen queries, net worth, savings, goals and projections using the agreed model         | 03, 04     | not written      |
+| 05  | screen queries          | [Balances](05-balance-summary.md). Savings, goals and projections remain open.           | 03, 04     | first block only |
 | 06  | legacy import           | Read-only reader on Neon, upserts by `legacyId`, balance parity per account and currency | 03, 04     | not written      |
 | 07  | backups                 | Daily encrypted `npx convex export` from GitHub Actions, restore rehearsal               | 02         | not written      |
 | 08  | scheduled jobs          | FX rates cron, Bybit sync per user, iCal feed as an HTTP action                          | 03, 04     | not written      |
