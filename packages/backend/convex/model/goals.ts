@@ -34,7 +34,14 @@ export async function createGoal(ctx: Writer, input: NewGoal) {
   const { target, submissionId, dueOn = null } = input;
   const name = input.name.trim();
   const icon = input.icon.trim();
-  if (!name || !icon || target.amount <= zero) throw new Error("Invalid goal");
+  if (
+    !name ||
+    !icon ||
+    name.length > 80 ||
+    icon.length > 80 ||
+    target.amount <= zero
+  )
+    throw new Error("Invalid goal");
   if (dueOn !== null && !validDay(dueOn)) throw new Error("Invalid due date");
   storageScale(target.currency);
   validateSubmissionId(submissionId);
@@ -162,6 +169,24 @@ export async function setGoalAllocation(
   return version;
 }
 
+function goalAmount(value: bigint | null) {
+  return value === null || BigInt.asIntN(64, value) !== value ? null : value;
+}
+
+function goalStatus(
+  unknown: boolean,
+  short: boolean,
+  stale: boolean,
+  overflow: boolean,
+  status: ReturnType<typeof valueSavings>["status"],
+) {
+  if (unknown) return "unknownBalance";
+  if (short) return "shortfall";
+  if (overflow) return "outOfRange";
+  if (stale && status === "estimated") return "stale";
+  return status;
+}
+
 export async function listGoals(ctx: Reader, { today }: { today: string }) {
   if (!validDay(today)) throw new Error("Invalid valuation date");
   const { goals, funds } = await snapshot(ctx);
@@ -181,19 +206,27 @@ export async function listGoals(ctx: Reader, { today }: { today: string }) {
         conversions.map(({ currency }) => rate(currency, target.currency)),
       );
       const valuation = valueSavings(exact, conversions, quotes);
-      const quoteDates = quotes.flatMap((quote) => quote?.dates ?? []);
+      const dates = quotes.flatMap((quote) => quote?.dates ?? []);
+      const quoteDates = [
+        ...new Map(dates.map((d) => [d.from + ":" + d.to, d])).values(),
+      ];
       const stale = quoteDates.some(({ day }) => day < today);
-      const status = unknown
-        ? "unknownBalance"
-        : short
-          ? "shortfall"
-          : stale && valuation.status === "estimated"
-            ? "stale"
-            : valuation.status;
-      const total =
-        unknown || short || valuation.total === null
-          ? null
-          : aggregate(valuation.total);
+      const native = byCurrency.map(({ currency, amount }) => ({
+        currency,
+        amount: goalAmount(amount),
+      }));
+      const converted = goalAmount(valuation.total);
+      const overflow =
+        (valuation.total !== null && converted === null) ||
+        native.some((row) => row.amount === null);
+      const status = goalStatus(
+        unknown,
+        short,
+        stale,
+        overflow,
+        valuation.status,
+      );
+      const total = unknown || short || overflow ? null : converted;
       const reached = total === null ? null : total >= target.amount;
       const overdue =
         dueOn && dueOn < today ? (reached === null ? null : !reached) : false;
@@ -207,10 +240,8 @@ export async function listGoals(ctx: Reader, { today }: { today: string }) {
         allocations,
         hasContributions: allocations.length > 0,
         quoteDates,
-        byCurrency: byCurrency.map(({ currency, amount }) => ({
-          currency,
-          amount: aggregate(amount),
-        })),
+        hasShortfall: short,
+        byCurrency: native,
         status,
         total,
         reached,

@@ -1,3 +1,5 @@
+import { currencyBreakdown } from "./monthlySavings";
+
 const zero = BigInt(0);
 
 type Money = { currency: string; amount: bigint };
@@ -38,10 +40,7 @@ export function prepareGoal(
     money: { currency, amount },
   } of allocations)
     native.set(currency, (native.get(currency) ?? zero) + amount);
-  const byCurrency = Array.from(native, ([currency, amount]) => ({
-    currency,
-    amount,
-  })).sort((a, b) => a.currency.localeCompare(b.currency));
+  const byCurrency = currencyBreakdown(native);
   const conversions = byCurrency
     .filter(({ currency }) => currency !== target)
     .map(({ currency, amount }) => ({

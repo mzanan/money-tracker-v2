@@ -1,3 +1,4 @@
+import { CURRENCY_CODES } from "@money-tracker/shared/ledger/currencies";
 import { expect, it } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -16,7 +17,7 @@ const wise = { name: "Wise", currencies: [] };
 const nextDay = "2026-01-13";
 
 async function fixture() {
-  const { asAlice: user, asBob, t } = await setup();
+  const { asAlice: user, asBob, t, aliceId } = await setup();
   const accountId = await user.mutation(api.ledger.createAccount, wise);
   const goalId = await user.mutation(api.goals.create, trip);
   const create = (name: string, currency = "USD") =>
@@ -65,6 +66,8 @@ async function fixture() {
       }),
     );
   return {
+    t,
+    aliceId,
     user,
     asBob,
     goalId,
@@ -398,3 +401,98 @@ it("preserves large integer values and allows an estimate to rise beyond the tar
     byCurrency: [money(amount, "EUR")],
   });
 });
+
+it("preserves a known shortfall even if a different source has no recorded balance", async () => {
+  const { user, goalId, post, reserve, goal } = await fixture();
+  const cash = await user.mutation(api.ledger.createAccount, {
+    ...wise,
+    name: "Cash",
+  });
+  const opening = await post(10000n);
+  await post(10000n, "opening", "USD", cash);
+  await reserve(8000n);
+  await reserve(8000n, 2, goalId, "USD", cash);
+  await post(5000n, "expense", "USD", cash);
+  await user.mutation(api.ledger.remove, { id: opening, expectedVersion: 1 });
+  expect(await goal()).toMatchObject({
+    status: "unknownBalance",
+    hasShortfall: true,
+    total: null,
+  });
+});
+
+it("rejects unbounded goal metadata before it can prevent reading or funding existing jars", async () => {
+  const { user, goal } = await fixture();
+  for (const field of ["name", "icon"]) {
+    await expect(
+      user.mutation(api.goals.create, {
+        ...trip,
+        submissionId: field,
+        [field]: "x".repeat(1000000),
+      }),
+    ).rejects.toThrow("Invalid goal");
+  }
+  expect((await goal()).total).toBe(0n);
+});
+
+it("isolates an out-of-range valuation and restores the estimate after a release", async () => {
+  const { t, create, post, reserve, goal } = await fixture();
+  const other = await create("Large", "USDC");
+  await post(600n);
+  await reserve(600n);
+  await post(3000000000000000n, "opening", "KWD");
+  await reserve(3000000000000000n, 1, other, "KWD");
+  await t.run(async ({ db }) => {
+    await db.insert("fxQuotes", {
+      day,
+      base: "KWD",
+      quote: "USD",
+      baseMinor: 300n,
+      quoteMinor: 100n,
+    });
+    await db.insert("fxQuotes", {
+      day,
+      base: "USD",
+      quote: "USDC",
+      baseMinor: 100n,
+      quoteMinor: 1000000n,
+    });
+  });
+  expect((await goal()).total).toBe(600n);
+  expect(await goal(other)).toMatchObject({
+    status: "outOfRange",
+    total: null,
+    hasContributions: true,
+    byCurrency: [money(3000000000000000n, "KWD")],
+  });
+  await reserve(300n, 2, other, "KWD");
+  expect((await goal(other)).total).toBe(1000000n);
+});
+
+it("reads one recorded balance among 4160 inactive account currencies", async () => {
+  const { t, aliceId: userId, post, reserve, list } = await fixture();
+  await t.run(async ({ db }) => {
+    for (let i = 0; i < 64; i++) {
+      const key = await db.insert("accounts", {
+        ...wise,
+        userId,
+        createdAt: 0,
+      });
+      for (const currency of CURRENCY_CODES.slice(0, 65))
+        await db.insert("ledgerAccounts", {
+          key,
+          currency,
+          userId,
+          kind: "asset",
+          name: key,
+          createdAt: 0,
+        });
+    }
+  });
+  await post(1000n);
+  await reserve(900n);
+  expect(await list()).toMatchObject({
+    goals: [{ total: 900n }],
+    sources: [{ balance: 1000n, assignable: 100n }],
+  });
+}, 30000);

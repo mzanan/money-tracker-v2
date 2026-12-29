@@ -75,54 +75,75 @@ function quoteDay(
   const time = new Date(unit === "seconds" ? timestamp * 1000 : timestamp);
   if (!Number.isFinite(time.getTime())) return null;
   const day = time.toISOString().slice(0, 10);
-  return day <= today ? day : null;
+  return validDay(day) && day <= today ? day : null;
+}
+
+function fiatPrices(
+  fiat: {
+    result?: string;
+    base_code?: string;
+    time_last_update_unix?: number;
+    rates?: Record<string, number>;
+  } | null,
+  today: string,
+) {
+  const day = quoteDay(fiat?.time_last_update_unix, today, "seconds");
+  if (!day || fiat?.result !== "success" || fiat.base_code !== "USD")
+    return null;
+  const prices: Record<string, number> = {};
+  for (const { code, crypto } of CURRENCIES) {
+    const price = fiat.rates?.[code];
+    if (
+      !crypto &&
+      typeof price === "number" &&
+      price > 0 &&
+      Number.isFinite(price)
+    )
+      prices[code] = price;
+  }
+  return { day, prices };
+}
+
+function spotPrices(
+  spot: {
+    time?: number;
+    retCode?: number;
+    result?: { list?: { symbol: string; lastPrice: string }[] };
+  } | null,
+  today: string,
+) {
+  const prices: Record<string, number> = { USDC: 1 };
+  const day = quoteDay(spot?.time, today, "milliseconds");
+  if (day && spot?.retCode === 0 && Array.isArray(spot.result?.list)) {
+    const [ticker, duplicate] = spot.result.list.filter(
+      (row) => row?.symbol === "USDCUSDT",
+    );
+    const value = ticker?.lastPrice;
+    if (
+      !duplicate &&
+      typeof value === "string" &&
+      /^\d+(\.\d+)?$/.test(value)
+    ) {
+      const price = Number(value);
+      if (Number.isFinite(price) && price > 0) prices.USDT = price;
+    }
+  }
+  return { day: day ?? today, prices };
 }
 
 export const refresh = systemAction({
   args: {},
   handler: async (ctx): Promise<void> => {
     const today = new Date().toISOString().slice(0, 10);
-    const [fiat, spot] = await Promise.all([
-      fetchPrices(fiatUrl),
-      fetchPrices(spotUrl),
+    const save = internal.model.rates.save;
+    await Promise.all([
+      fetchPrices(fiatUrl).then((data) => {
+        const snapshot = fiatPrices(data, today);
+        if (snapshot) return ctx.runMutation(save, snapshot);
+      }),
+      fetchPrices(spotUrl).then((data) =>
+        ctx.runMutation(save, spotPrices(data, today)),
+      ),
     ]);
-    const fiatDay = quoteDay(fiat?.time_last_update_unix, today, "seconds");
-    if (fiatDay && fiat?.result === "success" && fiat.base_code === "USD") {
-      const prices: Record<string, number> = {};
-      for (const { code, crypto } of CURRENCIES) {
-        const price = fiat.rates?.[code];
-        if (
-          !crypto &&
-          typeof price === "number" &&
-          price > 0 &&
-          Number.isFinite(price)
-        )
-          prices[code] = price;
-      }
-      await ctx.runMutation(internal.model.rates.save, {
-        day: fiatDay,
-        prices,
-      });
-    }
-    const prices: Record<string, number> = { USDC: 1 };
-    const spotDay = quoteDay(spot?.time, today, "milliseconds");
-    if (spotDay && spot?.retCode === 0 && Array.isArray(spot.result?.list)) {
-      const [ticker, duplicate] = spot.result.list.filter(
-        (row: { symbol?: string }) => row?.symbol === "USDCUSDT",
-      );
-      const value = ticker?.lastPrice;
-      if (
-        !duplicate &&
-        typeof value === "string" &&
-        /^\d+(\.\d+)?$/.test(value)
-      ) {
-        const price = Number(value);
-        if (Number.isFinite(price) && price > 0) prices.USDT = price;
-      }
-    }
-    await ctx.runMutation(internal.model.rates.save, {
-      day: spotDay ?? today,
-      prices,
-    });
   },
 });

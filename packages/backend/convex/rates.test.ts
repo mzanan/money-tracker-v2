@@ -170,3 +170,26 @@ it("combines two USD quotes before rounding and never assigns an older day to a 
   expect((await goal(day)).total).toBe(313n);
   expect((await goal(tomorrow)).total).toBe(260n);
 });
+
+it("isolates a malformed fiat timestamp from a valid spot price", async () => {
+  vi.setSystemTime(new Date(day + "T01:00:00Z"));
+  const { reserve, goal, refresh, quotes } = await fixture();
+  await reserve(1001000n, "USDT");
+  await refresh(
+    { ...fiat(day, { EUR: 0.8 }), time_last_update_unix: Date.parse(day) },
+    spot(day, "1.001"),
+  );
+  expect((await goal(day)).total).toBe(100n);
+  expect((await quotes()).some((row) => row.base === "EUR")).toBe(false);
+});
+
+it("returns shared quote dates once across all contributions", async () => {
+  vi.setSystemTime(new Date(day + "T01:00:00Z"));
+  const { reserve, goal, refresh } = await fixture("VND");
+  await reserve(2000n, "EUR");
+  await reserve(1000n, "USD");
+  await refresh(fiat(day, { EUR: 0.8, VND: 25000 }), null);
+  const row = await goal(day);
+  expect(row.total).toBe(875000n);
+  expect(row.quoteDates).toHaveLength(2);
+});

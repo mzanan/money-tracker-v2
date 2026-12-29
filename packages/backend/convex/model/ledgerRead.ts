@@ -62,6 +62,19 @@ export async function accountBalance(
   if (!rows.length) return null;
   return aggregate(rows.reduce((sum, row) => sum + row.sum, BigInt(0)));
 }
+
+const accountLookupBudget = 1_024;
+
+async function balancesByAccount(db: Db, userId: Id<"users">) {
+  const sums = new Map<Id<"ledgerAccounts">, bigint>();
+  const rows = db
+    .query("accountMonthTotals")
+    .withIndex("by_user_account_month", (q) => q.eq("userId", userId));
+  for await (const { accountId, sum } of rows)
+    sums.set(accountId, (sums.get(accountId) ?? BigInt(0)) + sum);
+  return sums;
+}
+
 export async function readBalances(
   db: Db,
   userId: Id<"users">,
@@ -76,9 +89,15 @@ export async function readBalances(
         : assets;
     })
     .collect();
+  const grouped =
+    accounts.length > accountLookupBudget
+      ? await balancesByAccount(db, userId)
+      : null;
   const balances = await Promise.all(
     accounts.map(async (account) => {
-      const balance = await accountBalance(db, userId, account._id);
+      const balance = grouped
+        ? (grouped.get(account._id) ?? null)
+        : await accountBalance(db, userId, account._id);
       if (balance === null) return null;
       const accountId = db.normalizeId("accounts", account.key);
       if (!accountId) throw new Error("Asset without a visible account");
@@ -86,7 +105,7 @@ export async function readBalances(
         accountId,
         ledgerAccountId: account._id,
         currency: account.currency,
-        balance,
+        balance: aggregate(balance),
       };
     }),
   );
@@ -227,7 +246,6 @@ function accountResolver(accounts: Awaited<ReturnType<typeof accountsFor>>) {
 }
 
 const monthlyScanBudget = 16_000;
-const accountLookupBudget = 1_024;
 
 async function savingsSource(db: Db, userId: Id<"users">, month: string) {
   const totals = await totalsIn(db, userId, month).collect();

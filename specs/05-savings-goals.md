@@ -4,9 +4,9 @@ The third block of ITS-11 uses [recorded balances](05-balance-summary.md) and [a
 
 ## Contract
 
-- `goals.create` takes a submission ID, name, purpose icon, positive target in one supported currency and an optional ISO due day. Retrying the same creation returns the same ID. A new jar has exactly zero assigned.
+- `goals.create` takes a submission ID, name, purpose icon, positive target in one supported currency and an optional ISO due day. The name and icon each accept up to 80 characters after trimming. Retrying the same creation returns the same ID. A new jar has exactly zero assigned.
 - `goals.setAllocation` takes a goal ID, expected version, visible account ID and the desired amount in the original currency. Zero releases that source. An increase must fit the recorded positive balance left after all other reservations in that account and currency. Check and write in one mutation. A hold, archive or currency restriction prevents increases. Archiving preserves existing amounts. Reductions remain possible even during a shortfall.
-- `goals.list` takes today's local ISO day. Clients refresh the day at local midnight. The backend returns the valuation day, original allocations, progress in the target currency and the amounts reserved, still assignable or short per source. Unknown balances stay distinct from recorded zero. A goal past its due day is overdue only when the known total is below target. A missing valuation leaves completion unknown.
+- `goals.list` takes today's local ISO day. Clients refresh the day at local midnight. The backend returns the valuation day, original allocations, progress in the target currency and the amounts reserved, still assignable or short per source. Unknown balances stay distinct from recorded zero. Above 1,024 asset accounts, group the owner's monthly totals in one scan to avoid a separate query for each balance. A goal past its due day is overdue only when the known total is below target. A missing valuation leaves completion unknown.
 
 ## Market estimates
 
@@ -14,10 +14,11 @@ Matias chose the V1 sources provisionally. The stage 08 provider review remains 
 
 Sum allocations in each original currency. Use the latest valid quote on or before the requested day. Skip invalid or ambiguous days for goal estimates. Compare a direct quote with a USD conversion by the older of its two dates, preferring a direct quote on ties. Multiply ratios before rounding once per currency. Keep monthly savings on its existing payment-date rules.
 
-- Return `quoteDates` for the rates used. Mark an estimate `stale` if any rate predates the requested day. Show the date and say today's quote is unavailable. Do not infer a specific outage from the date. Revalue current contributions, even while a rate is stale.
+- Return each conversion pair once in `quoteDates`. Mark an estimate `stale` if any rate predates the requested day. Show the date and say today's quote is unavailable. Do not infer a specific outage from the date. Revalue current contributions, even while a rate is stale.
 - Only `hasContributions: false` represents an empty jar. Without any usable quote for a required conversion, keep `byCurrency` and the allocations visible. Report `missingRate` with an unknown total and progress. A funded jar awaiting its first price must never render as zero.
+- A total outside the signed 64-bit range leaves progress unknown for that jar alone. Return `outOfRange` when balances are known and covered. Keep all original allocations visible.
 
-If spending leaves less than reserved, the expense stands. Flag every affected jar and report the shortfall once at its source. Never allocate the loss automatically. The owner can reduce any affected reservation. A new receipt changes available coverage but never increases a reservation.
+If spending leaves less than reserved, the expense stands. Set `hasShortfall` for every affected jar even if another source has an unknown balance and report the shortfall once at its source. Never allocate the loss automatically. The owner can reduce any affected reservation. A new receipt changes available coverage but never increases a reservation.
 
 ## Verification
 
