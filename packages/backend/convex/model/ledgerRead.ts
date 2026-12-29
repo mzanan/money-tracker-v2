@@ -2,7 +2,14 @@ import {
   buildRawMovements,
   splitLegsByDate,
 } from "@money-tracker/shared/ledger/movements";
-import { storageScale } from "@money-tracker/shared/ledger/currencies";
+import {
+  storageScale,
+  isSupportedCurrency,
+} from "@money-tracker/shared/ledger/currencies";
+import {
+  prepareSavings,
+  savingsTotal,
+} from "@money-tracker/shared/ledger/monthlySavings";
 import type { MovementLeg } from "@money-tracker/shared/ledger/ledger";
 import type { LedgerDraft } from "@money-tracker/shared/ledger/posting";
 import { validDay } from "@money-tracker/shared/ledger/posting";
@@ -18,6 +25,15 @@ function checkMonth(month: string) {
 export function transactionsIn(db: Db, userId: Id<"users">, month: string) {
   checkMonth(month);
   return db.query("ledgerTransactions").withIndex("by_user_day", (q) =>
+    q
+      .eq("userId", userId)
+      .gte("occurredOn", month + "-01")
+      .lte("occurredOn", month + "-31"),
+  );
+}
+export function entriesIn(db: Db, userId: Id<"users">, month: string) {
+  checkMonth(month);
+  return db.query("ledgerEntries").withIndex("by_user_day", (q) =>
     q
       .eq("userId", userId)
       .gte("occurredOn", month + "-01")
@@ -165,24 +181,134 @@ async function readRecord(
   };
 }
 type RecordRows = Awaited<ReturnType<typeof readRecord>>;
+type AccountEntry = Pick<Doc<"ledgerEntries">, "accountId" | "currency">;
 
-async function accountsFor(db: Db, userId: Id<"users">, records: RecordRows[]) {
-  const ids = new Set(
-    records.flatMap((r) => r.entries.map((e) => e.accountId)),
-  );
+function ledgerAccount({
+  _id: id,
+  kind,
+  key,
+  currency,
+}: Doc<"ledgerAccounts">) {
+  return { id, kind, key, currency };
+}
+
+async function accountsFor(
+  db: Db,
+  userId: Id<"users">,
+  entries: AccountEntry[],
+) {
+  const ids = new Set(entries.map((e) => e.accountId));
   return Promise.all(
     [...ids].map(async (id) => {
       const account = await db.get("ledgerAccounts", id);
       if (!account || account.userId !== userId)
         throw new Error("Missing account");
-      return {
-        id,
-        kind: account.kind,
-        key: account.key,
-        currency: account.currency,
-      };
+      return ledgerAccount(account);
     }),
   );
+}
+
+function accountResolver(accounts: Awaited<ReturnType<typeof accountsFor>>) {
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  return ({ accountId, currency }: AccountEntry) => {
+    const account = byId.get(accountId);
+    if (!account) throw new Error("Missing account");
+    if (account.currency !== currency)
+      throw new Error("Invalid ledger account");
+    return account;
+  };
+}
+
+const monthlyScanBudget = 16_000;
+const accountLookupBudget = 1_024;
+
+async function savingsSource(db: Db, userId: Id<"users">, month: string) {
+  const totals = await totalsIn(db, userId, month).collect();
+  const entryCount = totals.reduce((sum, row) => sum + row.count, 0);
+  async function catalog() {
+    const rows = await db
+      .query("ledgerAccounts")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    return rows.map(ledgerAccount);
+  }
+  const entries =
+    entryCount <= monthlyScanBudget
+      ? await entriesIn(db, userId, month).collect()
+      : null;
+  const accounts =
+    totals.length > accountLookupBudget
+      ? await catalog()
+      : await accountsFor(db, userId, entries ?? totals);
+  if (entries) return { entries, accounts };
+  const resolve = accountResolver(accounts);
+  const counts = new Map(totals.map((row) => [resolve(row).id, row.count]));
+  const relevant = accounts.filter(
+    (account) => counts.has(account.id) && account.kind !== "bridge",
+  );
+  const groups = await Promise.all(
+    relevant.map(async ({ id: accountId }) => {
+      const rows = await db
+        .query("ledgerEntries")
+        .withIndex("by_user_account_day", (q) =>
+          q
+            .eq("userId", userId)
+            .eq("accountId", accountId)
+            .gte("occurredOn", month + "-01")
+            .lte("occurredOn", month + "-31"),
+        )
+        .collect();
+      if (rows.length !== counts.get(accountId))
+        throw new Error("Inconsistent monthly entries");
+      return rows;
+    }),
+  );
+  return { entries: groups.flat(), accounts };
+}
+
+async function savingsQuote(db: Db, from: string, to: string, day: string) {
+  const [base, quote] = from < to ? [from, to] : [to, from];
+  const [rate, previous] = await db
+    .query("fxQuotes")
+    .withIndex("by_pair_day", (q) =>
+      q.eq("base", base).eq("quote", quote).lte("day", day),
+    )
+    .order("desc")
+    .take(2);
+  if (!rate || !validDay(rate.day) || rate.day === previous?.day) return null;
+  return from === base
+    ? { fromMinor: rate.baseMinor, toMinor: rate.quoteMinor }
+    : { fromMinor: rate.quoteMinor, toMinor: rate.baseMinor };
+}
+
+export async function readMonthlySavings(
+  db: Db,
+  userId: Id<"users">,
+  { month, currency }: { month: string; currency: string },
+) {
+  if (!isSupportedCurrency(currency)) throw new Error("Invalid currency");
+  const { entries, accounts } = await savingsSource(db, userId, month);
+  const resolve = accountResolver(accounts);
+  const savings = prepareSavings(
+    entries.map((entry) => ({ ...entry, kind: resolve(entry).kind })),
+    currency,
+  );
+  const quotes = await Promise.all(
+    savings.conversions.map((c) =>
+      savingsQuote(db, c.currency, currency, c.occurredOn),
+    ),
+  );
+  const result = savingsTotal(savings, quotes);
+  return {
+    month,
+    currency,
+    ...result,
+    total: result.total === null ? null : aggregate(result.total),
+    byCurrency: savings.byCurrency.map(({ currency, amount }) => ({
+      currency,
+      amount: aggregate(amount),
+    })),
+  };
 }
 
 export async function readDraft(
@@ -191,26 +317,22 @@ export async function readDraft(
   source: TransactionSource,
 ) {
   const row = await readRecord(db, userId, source);
-  const accounts = await accountsFor(db, userId, [row]);
-  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const resolve = accountResolver(await accountsFor(db, userId, row.entries));
   const { id: transactionId, version, ...header } = row.transaction;
   const draft: StoredDraft = {
     ...header,
     externalRefs: row.externalRefs,
-    lines: row.entries.map(
-      ({ accountId, currency, amount, role, occurredOn, legacyTxId }) => {
-        const account = byId.get(accountId);
-        if (!account || account.currency !== currency)
-          throw new Error("Invalid ledger account");
-        return {
-          account: { kind: account.kind, key: account.key, currency },
-          amount: minor(amount),
-          role,
-          occurredOn,
-          legacyTxId,
-        };
-      },
-    ),
+    lines: row.entries.map((entry) => {
+      const { currency, amount, role, occurredOn, legacyTxId } = entry;
+      const account = resolve(entry);
+      return {
+        account: { kind: account.kind, key: account.key, currency },
+        amount: minor(amount),
+        role,
+        occurredOn,
+        legacyTxId,
+      };
+    }),
   };
   return {
     id: transactionId,
@@ -218,7 +340,7 @@ export async function readDraft(
     draft,
     entryId: row.entries[0].id,
     transitEntryId: row.entries.find(
-      (entry) => byId.get(entry.accountId)?.kind === "transit",
+      (entry) => resolve(entry).kind === "transit",
     )?.id,
   };
 }
@@ -267,7 +389,11 @@ export async function readMonth(
       readRecord(db, userId, first.transactionId, first),
     ),
   );
-  const accounts = await accountsFor(db, userId, records);
+  const accounts = await accountsFor(
+    db,
+    userId,
+    records.flatMap((r) => r.entries),
+  );
   return {
     accounts,
     movements: records.map((r) => monthPart(r, month, accounts)),

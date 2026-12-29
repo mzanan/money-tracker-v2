@@ -3,7 +3,12 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { systemMutation } from "../functions";
-import { firstByMonth, transactionsIn, totalsIn } from "./ledgerRead";
+import {
+  entriesIn,
+  firstByMonth,
+  transactionsIn,
+  totalsIn,
+} from "./ledgerRead";
 import { aggregate } from "./amounts";
 
 const MiB = 1024 * 1024;
@@ -144,15 +149,7 @@ async function checkPage(
       : next("transactions", page.continueCursor);
   }
   if (state.phase === "entries") {
-    const page = await db
-      .query("ledgerEntries")
-      .withIndex("by_user_day", (q) =>
-        q
-          .eq("userId", userId)
-          .gte("occurredOn", month + "-01")
-          .lte("occurredOn", month + "-31"),
-      )
-      .paginate(options);
+    const page = await entriesIn(db, userId, month).paginate(options);
     const verified = new Set<Id<"ledgerTransactions">>();
     for (let i = state.entryOffset ?? 0; i < page.page.length; i++) {
       const { bytesRead } = await ctx.meta.getTransactionMetrics();

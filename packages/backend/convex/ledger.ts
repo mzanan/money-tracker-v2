@@ -13,7 +13,12 @@ import {
 } from "./model/accounts";
 import { deleteTransaction } from "./model/ledgerWrite";
 import { readBalanceSummary } from "./model/debts";
-import { readBalances, readMonth, totalsIn } from "./model/ledgerRead";
+import {
+  readBalances,
+  readMonth,
+  readMonthlySavings,
+  totalsIn,
+} from "./model/ledgerRead";
 import {
   transferSuggestions as suggestions,
   confirmTransfer as confirm,
@@ -72,6 +77,10 @@ export const month = userQuery({
 export const monthTotals = userQuery({
   args: { month: v.string() },
   handler: (ctx, args) => totalsIn(ctx.db, ctx.user._id, args.month).collect(),
+});
+export const monthlySavings = userQuery({
+  args: { month: v.string(), currency: v.string() },
+  handler: (ctx, args) => readMonthlySavings(ctx.db, ctx.user._id, args),
 });
 export const balances = userQuery({
   args: {},
