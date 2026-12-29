@@ -18,16 +18,21 @@ type Payment = DebtParts & {
   bookedFees?: bigint;
 };
 
+export function outstandingTotal(balance: bigint) {
+  return -balance;
+}
+
 export function outstandingDebt(
   balance: bigint,
   interestBalance: bigint,
   feeBalance: bigint,
 ) {
+  const total = outstandingTotal(balance);
   return {
-    principal: -balance + interestBalance + feeBalance,
+    principal: total + interestBalance + feeBalance,
     interest: -interestBalance,
     fees: -feeBalance,
-    total: -balance,
+    total,
   };
 }
 

@@ -1,10 +1,12 @@
-import { v, type Infer } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
+import { balanceSummaryByCurrency } from "@money-tracker/shared/ledger/balanceSummary";
 import {
   debtMovement,
   debtOpeningLines,
   debtPaymentLines,
   netWorthByCurrency,
   outstandingDebt,
+  outstandingTotal,
 } from "@money-tracker/shared/ledger/debts";
 import { emptyDraft, validDay } from "@money-tracker/shared/ledger/posting";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -14,6 +16,7 @@ import { createLiability, postSubmission, type Writer } from "./ledgerWrite";
 import { accountBalance, readBalances, readDraft } from "./ledgerRead";
 import { requireOwned } from "./ownership";
 import { aggregate } from "./amounts";
+import { listAccounts } from "./accounts";
 
 type Reader = QueryCtx & { user: Doc<"users"> };
 const amounts = {
@@ -81,6 +84,13 @@ export async function openDebt(
   return { transactionId, debtId };
 }
 
+async function liabilityBalance(ctx: Reader, id: Id<"ledgerAccounts">) {
+  const balance = await accountBalance(ctx.db, ctx.user._id, id);
+  if (balance === null) throw new ConvexError("Missing debt balance");
+  if (balance > BigInt(0)) throw new ConvexError("Invalid debt balance");
+  return balance;
+}
+
 async function outstanding(ctx: Reader, id: Id<"ledgerAccounts">) {
   const userId = ctx.user._id;
   async function charges(role: "fee" | "interest") {
@@ -94,11 +104,10 @@ async function outstanding(ctx: Reader, id: Id<"ledgerAccounts">) {
     return amount;
   }
   const [balance, interest, fees] = await Promise.all([
-    accountBalance(ctx.db, userId, id),
+    liabilityBalance(ctx, id),
     charges("interest"),
     charges("fee"),
   ]);
-  if (balance === null) throw new Error("Missing debt balance");
   return outstandingDebt(balance, interest, fees);
 }
 
@@ -123,22 +132,41 @@ export function payDebt(
   );
 }
 
-export async function debtBalances(ctx: Reader) {
-  const debts = [];
-  const assets = await readBalances(ctx.db, ctx.user._id);
+async function* liabilities(ctx: Reader) {
   for await (const row of ctx.db
     .query("ledgerAccounts")
     .withIndex("by_user_identity", (q) =>
       q.eq("userId", ctx.user._id).eq("kind", "liability"),
     )) {
-    if (!row.debt) throw new Error("Missing debt details");
-    const balance = await outstanding(ctx, row._id);
-    debts.push({
-      debtId: row._id,
-      currency: row.currency,
-      ...row.debt,
-      ...balance,
-    });
+    if (!row.debt) throw new ConvexError("Missing debt details");
+    yield { debtId: row._id, currency: row.currency, ...row.debt };
+  }
+}
+
+export async function readBalanceSummary(ctx: Reader) {
+  const [accounts, assets] = await Promise.all([
+    listAccounts(ctx, true),
+    readBalances(ctx.db, ctx.user._id),
+  ]);
+  const debts = [];
+  for await (const { debtId, currency } of liabilities(ctx)) {
+    const total = outstandingTotal(await liabilityBalance(ctx, debtId));
+    debts.push({ currency, total });
+  }
+  return balanceSummaryByCurrency(accounts, assets, debts).map((row) => ({
+    ...row,
+    available: aggregate(row.available),
+    held: aggregate(row.held),
+    debt: aggregate(row.debt),
+    netWorth: aggregate(row.netWorth),
+  }));
+}
+
+export async function debtBalances(ctx: Reader) {
+  const debts = [];
+  const assets = await readBalances(ctx.db, ctx.user._id);
+  for await (const row of liabilities(ctx)) {
+    debts.push({ ...row, ...(await outstanding(ctx, row.debtId)) });
   }
   const totals = netWorthByCurrency(assets, debts);
   return {
