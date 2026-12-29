@@ -63,8 +63,6 @@ export async function accountBalance(
   return aggregate(rows.reduce((sum, row) => sum + row.sum, BigInt(0)));
 }
 
-const accountLookupBudget = 1_024;
-
 async function balancesByAccount(db: Db, userId: Id<"users">) {
   const sums = new Map<Id<"ledgerAccounts">, bigint>();
   const rows = db
@@ -78,8 +76,10 @@ async function balancesByAccount(db: Db, userId: Id<"users">) {
 export async function readBalances(
   db: Db,
   userId: Id<"users">,
-  source?: { accountId: Id<"accounts">; currency: string },
+  selection?:
+    { accountId: Id<"accounts">; currency: string } | Pick<QueryCtx, "meta">,
 ) {
+  const source = selection && "accountId" in selection ? selection : null;
   const accounts = await db
     .query("ledgerAccounts")
     .withIndex("by_user_identity", (q) => {
@@ -90,7 +90,10 @@ export async function readBalances(
     })
     .collect();
   const grouped =
-    accounts.length > accountLookupBudget
+    selection &&
+    "meta" in selection &&
+    accounts.length >
+      (await selection.meta.getTransactionMetrics()).databaseQueries.remaining
       ? await balancesByAccount(db, userId)
       : null;
   const balances = await Promise.all(
@@ -246,6 +249,7 @@ function accountResolver(accounts: Awaited<ReturnType<typeof accountsFor>>) {
 }
 
 const monthlyScanBudget = 16_000;
+const accountLookupBudget = 1_024;
 
 async function savingsSource(db: Db, userId: Id<"users">, month: string) {
   const totals = await totalsIn(db, userId, month).collect();

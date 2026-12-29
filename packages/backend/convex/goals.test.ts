@@ -2,7 +2,7 @@ import { CURRENCY_CODES } from "@money-tracker/shared/ledger/currencies";
 import { expect, it } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { setup } from "./testing/harness.fixture";
+import { setup, type Harness } from "./testing/harness.fixture";
 import { day, postNew } from "./testing/ledger.fixture";
 
 const money = (amount: bigint, currency = "USD") => ({ amount, currency });
@@ -421,6 +421,20 @@ it("preserves a known shortfall even if a different source has no recorded balan
   });
 });
 
+it("counts supplementary Unicode characters once at the goal label limit", async () => {
+  const { user } = await fixture();
+  const name = "a".repeat(79) + String.fromCodePoint(0x1f30e);
+  const goal = { ...trip, submissionId: "boundary", name, icon: name };
+  await user.mutation(api.goals.create, goal);
+  await expect(
+    user.mutation(api.goals.create, {
+      ...goal,
+      name: name + "a",
+      submissionId: "over",
+    }),
+  ).rejects.toThrow("Invalid goal");
+});
+
 it("rejects unbounded goal metadata before it can prevent reading or funding existing jars", async () => {
   const { user, goal } = await fixture();
   for (const field of ["name", "icon"]) {
@@ -469,16 +483,19 @@ it("isolates an out-of-range valuation and restores the estimate after a release
   expect((await goal(other)).total).toBe(1000000n);
 });
 
-it("reads one recorded balance among 4160 inactive account currencies", async () => {
-  const { t, aliceId: userId, post, reserve, list } = await fixture();
-  await t.run(async ({ db }) => {
-    for (let i = 0; i < 64; i++) {
+async function inactiveAssets(
+  t: Harness["t"],
+  userId: Id<"users">,
+  size: number,
+) {
+  return t.run(async ({ db }) => {
+    for (let i = 0; i < size; i++) {
       const key = await db.insert("accounts", {
         ...wise,
         userId,
         createdAt: 0,
       });
-      for (const currency of CURRENCY_CODES.slice(0, 65))
+      for (const currency of CURRENCY_CODES.slice(0, 65)) {
         await db.insert("ledgerAccounts", {
           key,
           currency,
@@ -487,8 +504,14 @@ it("reads one recorded balance among 4160 inactive account currencies", async ()
           name: key,
           createdAt: 0,
         });
+      }
     }
   });
+}
+
+it("reads one recorded balance among 4160 inactive account currencies", async () => {
+  const { t, aliceId, post, reserve, list } = await fixture();
+  await inactiveAssets(t, aliceId, 64);
   await post(1000n);
   await reserve(900n);
   expect(await list()).toMatchObject({
@@ -496,3 +519,37 @@ it("reads one recorded balance among 4160 inactive account currencies", async ()
     sources: [{ balance: 1000n, assignable: 100n }],
   });
 }, 30000);
+
+it("skips income totals when the remaining query budget covers every asset", async () => {
+  const { t, aliceId, user, post, reserve } = await fixture();
+  const accounts = 16;
+  await inactiveAssets(t, aliceId, accounts);
+  await post(1000n, "income");
+  await reserve(900n);
+  const assetRows = accounts * 65 + 1;
+  const balanceReads = 1 + assetRows + 1;
+  const goalReads = balanceReads + (accounts + 1) + 1;
+  const balances = await user.query((ctx) =>
+    ctx.runQuery(
+      api.ledger.balances,
+      {},
+      {
+        transactionLimits: { documentsRead: balanceReads },
+      },
+    ),
+  );
+  expect(balances).toMatchObject([{ balance: 1000n }]);
+  const result = await user.query((ctx) =>
+    ctx.runQuery(
+      api.goals.list,
+      { today: day },
+      {
+        transactionLimits: { documentsRead: goalReads },
+      },
+    ),
+  );
+  expect(result).toMatchObject({
+    goals: [{ total: 900n }],
+    sources: [{ balance: 1000n, assignable: 100n }],
+  });
+});

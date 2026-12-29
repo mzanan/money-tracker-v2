@@ -4,9 +4,9 @@ The third block of ITS-11 uses [recorded balances](05-balance-summary.md) and [a
 
 ## Contract
 
-- `goals.create` takes a submission ID, name, purpose icon, positive target in one supported currency and an optional ISO due day. The name and icon each accept up to 80 characters after trimming. Retrying the same creation returns the same ID. A new jar has exactly zero assigned.
+- `goals.create` takes a submission ID, name, purpose icon, positive target in one supported currency and an optional ISO due day. The name and icon each accept up to 80 Unicode code points after trimming. Retrying the same creation returns the same ID. A new jar has exactly zero assigned.
 - `goals.setAllocation` takes a goal ID, expected version, visible account ID and the desired amount in the original currency. Zero releases that source. An increase must fit the recorded positive balance left after all other reservations in that account and currency. Check and write in one mutation. A hold, archive or currency restriction prevents increases. Archiving preserves existing amounts. Reductions remain possible even during a shortfall.
-- `goals.list` takes today's local ISO day. Clients refresh the day at local midnight. The backend returns the valuation day, original allocations, progress in the target currency and the amounts reserved, still assignable or short per source. Unknown balances stay distinct from recorded zero. Above 1,024 asset accounts, group the owner's monthly totals in one scan to avoid a separate query for each balance. A goal past its due day is overdue only when the known total is below target. A missing valuation leaves completion unknown.
+- `goals.list` takes today's local ISO day. Clients refresh the day at local midnight. The backend returns the valuation day, original allocations, progress in the target currency and the amounts reserved, still assignable or short per source. Unknown balances stay distinct from recorded zero. Resolve prices first. Read only asset months when the remaining query budget allows one lookup per asset. Otherwise group the owner's monthly totals in a single scan for this list. A goal past its due day is overdue only when the known total is below target. A missing valuation leaves completion unknown.
 
 ## Market estimates
 
