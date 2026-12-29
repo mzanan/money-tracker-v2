@@ -71,6 +71,20 @@ export const isolationCases: IsolationCases = {
     await foreign(h);
     expect(await h.asAlice.query(api.ledger.balanceSummary, {})).toEqual([]);
   },
+  "ledger:monthlySavings": async (h) => {
+    await foreign(h);
+    const args = { month: "2026-01", currency: "USD" };
+    expect(await h.asAlice.query(api.ledger.monthlySavings, args)).toEqual({
+      ...args,
+      status: "empty",
+      byCurrency: [],
+      total: null,
+      missingRates: [],
+    });
+    expect((await h.asBob.query(api.ledger.monthlySavings, args)).total).toBe(
+      -100n,
+    );
+  },
   "ledger:month": async (h) => {
     await foreign(h);
     expect(

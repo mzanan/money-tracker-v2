@@ -7,6 +7,13 @@ import { v } from "convex/values";
 export default defineSchema({
   ...ledgerTables,
   ...reminderTables,
+  fxQuotes: defineTable({
+    base: v.string(),
+    quote: v.string(),
+    day: v.string(),
+    baseMinor: v.int64(),
+    quoteMinor: v.int64(),
+  }).index("by_pair_day", ["base", "quote", "day"]),
   stays: defineTable({
     userId: v.id("users"),
     city: v.string(),

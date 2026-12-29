@@ -3,7 +3,12 @@ import { api } from "./_generated/api";
 import { setup } from "./testing/harness.fixture";
 import { day, postNew } from "./testing/ledger.fixture";
 import type { Id } from "./_generated/dataModel";
-import { readBalances, readMonth, totalsIn } from "./model/ledgerRead";
+import {
+  readBalances,
+  readMonth,
+  readMonthlySavings,
+  totalsIn,
+} from "./model/ledgerRead";
 import { debtBalances, debtHistory, readBalanceSummary } from "./model/debts";
 import { opening } from "./testing/debts.fixture";
 import type { QueryCtx } from "./_generated/server";
@@ -134,6 +139,13 @@ it("reads only asset months and the requested movement month at 1200 posts", asy
       expect(rows).toMatchObject([{ available: -100n * BigInt(i + 1) }]);
       expect(summary.count()).toBe(14);
       const size = (i + 1) / 12;
+      const savings = metered(ctx.db);
+      const result = await readMonthlySavings(savings.db, h.bobId, {
+        month: "2026-01",
+        currency: "USD",
+      });
+      expect(result.total).toBe(-100n * BigInt(size));
+      expect(savings.count()).toBe(size * 2 + 4);
       let cursor: string | null = null;
       let count = 0;
       do {
@@ -196,4 +208,9 @@ it("pages 2048 movements without duplicates under Convex limits", async () => {
     cursor = result.nextCursor;
   } while (cursor);
   expect(ids.size).toBe(2048);
+  const savings = await h.asBob.query(api.ledger.monthlySavings, {
+    month: "2026-01",
+    currency: "USD",
+  });
+  expect(savings.total).toBe(-204800n);
 }, 60000);
