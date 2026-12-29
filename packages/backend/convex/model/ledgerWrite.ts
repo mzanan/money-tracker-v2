@@ -449,14 +449,18 @@ async function operationFingerprint(operation: Value) {
   ).join("");
 }
 
+export function validateSubmissionId(submissionId: string) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(submissionId))
+    throw new ConvexError({ code: "INVALID_SUBMISSION_ID" });
+}
+
 export async function postSubmission(
   ctx: Writer,
   submissionId: string,
   operation: Value,
   build: () => StoredDraft | Promise<StoredDraft>,
 ) {
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(submissionId))
-    throw new ConvexError({ code: "INVALID_SUBMISSION_ID" });
+  validateSubmissionId(submissionId);
   const fingerprint = await operationFingerprint(operation);
   const userId = ctx.user._id;
   const receipt = await ctx.db

@@ -13,4 +13,10 @@ crons.weekly(
   internal.model.reconcile.weekly,
   {},
 );
+crons.daily(
+  "Refresh market quotes",
+  { hourUTC: 1, minuteUTC: 0 },
+  internal.model.rates.refresh,
+  {},
+);
 export default crons;
