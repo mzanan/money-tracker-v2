@@ -28,7 +28,7 @@ function cashFlows(lines: Entry[]): CashFlow[] {
     (l) =>
       (l.kind === "income" ||
         l.kind === "expense" ||
-        (l.kind === "liability" && l.amount > 0n)) &&
+        (l.kind === "liability" && l.amount > BigInt(0))) &&
       !(l.role === "fee" && separateFees),
   );
   if (!counterparts.length) return flows;
@@ -42,11 +42,11 @@ function cashFlows(lines: Entry[]): CashFlow[] {
       counterparts.length !== 1 ||
       countervalue.kind === "liability" ||
       countervalue.role !== "amount" ||
-      countervalue.amount * cash.amount >= 0n
+      countervalue.amount * cash.amount >= BigInt(0)
     )
       throw new Error("Invalid countervalue");
   } else if (
-    counterparts.reduce((sum, l) => sum + l.amount, cash.amount) !== 0n
+    counterparts.reduce((sum, l) => sum + l.amount, cash.amount) !== BigInt(0)
   ) {
     throw new Error("Unbalanced cash flow");
   }
@@ -64,11 +64,11 @@ export function prepareSavings(entries: readonly Entry[], currency: string) {
 
   const native = new Map<string, bigint>();
   const conversions = new Map<string, Conversion>();
-  let exact = 0n;
+  let exact = BigInt(0);
   for (const lines of groups.values()) {
     for (const { cash, countervalue } of cashFlows(lines)) {
       const { amount, currency: source, occurredOn } = cash;
-      native.set(source, (native.get(source) ?? 0n) + amount);
+      native.set(source, (native.get(source) ?? BigInt(0)) + amount);
       if (source === currency) exact += amount;
       else if (countervalue?.currency === currency)
         exact -= countervalue.amount;
@@ -93,9 +93,9 @@ export function prepareSavings(entries: readonly Entry[], currency: string) {
 }
 
 function convertMinor(amount: bigint, { fromMinor, toMinor }: SavingsQuote) {
-  const magnitude = amount < 0n ? -amount : amount;
-  const rounded = (magnitude * toMinor + fromMinor / 2n) / fromMinor;
-  return amount < 0n ? -rounded : rounded;
+  const magnitude = amount < BigInt(0) ? -amount : amount;
+  const rounded = (magnitude * toMinor + fromMinor / BigInt(2)) / fromMinor;
+  return amount < BigInt(0) ? -rounded : rounded;
 }
 
 export function savingsTotal(
@@ -109,7 +109,7 @@ export function savingsTotal(
   for (const [index, conversion] of conversions.entries()) {
     const { currency, occurredOn, amounts } = conversion;
     const quote = quotes[index];
-    if (!quote || quote.fromMinor <= 0n || quote.toMinor <= 0n) {
+    if (!quote || quote.fromMinor <= BigInt(0) || quote.toMinor <= BigInt(0)) {
       missingRates.push({ currency, occurredOn });
       continue;
     }
