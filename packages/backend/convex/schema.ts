@@ -1,12 +1,22 @@
 import { reminderTables } from "./reminderSchema";
 import { preferenceFields } from "./preferenceFields";
-import { ledgerTables } from "./ledgerSchema";
+import { ledgerTables, money } from "./ledgerSchema";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 export default defineSchema({
   ...ledgerTables,
   ...reminderTables,
+  savingsGoals: defineTable({
+    userId: v.id("users"),
+    submissionId: v.string(),
+    version: v.number(),
+    name: v.string(),
+    icon: v.string(),
+    target: money,
+    dueOn: v.union(v.string(), v.null()),
+    allocations: v.array(v.object({ accountId: v.id("accounts"), money })),
+  }).index("by_user_submission", ["userId", "submissionId"]),
   fxQuotes: defineTable({
     base: v.string(),
     quote: v.string(),

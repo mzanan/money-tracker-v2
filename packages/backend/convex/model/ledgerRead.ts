@@ -62,16 +62,45 @@ export async function accountBalance(
   if (!rows.length) return null;
   return aggregate(rows.reduce((sum, row) => sum + row.sum, BigInt(0)));
 }
-export async function readBalances(db: Db, userId: Id<"users">) {
+
+async function balancesByAccount(db: Db, userId: Id<"users">) {
+  const sums = new Map<Id<"ledgerAccounts">, bigint>();
+  const rows = db
+    .query("accountMonthTotals")
+    .withIndex("by_user_account_month", (q) => q.eq("userId", userId));
+  for await (const { accountId, sum } of rows)
+    sums.set(accountId, (sums.get(accountId) ?? BigInt(0)) + sum);
+  return sums;
+}
+
+export async function readBalances(
+  db: Db,
+  userId: Id<"users">,
+  selection?:
+    { accountId: Id<"accounts">; currency: string } | Pick<QueryCtx, "meta">,
+) {
+  const source = selection && "accountId" in selection ? selection : null;
   const accounts = await db
     .query("ledgerAccounts")
-    .withIndex("by_user_identity", (q) =>
-      q.eq("userId", userId).eq("kind", "asset"),
-    )
+    .withIndex("by_user_identity", (q) => {
+      const assets = q.eq("userId", userId).eq("kind", "asset");
+      return source
+        ? assets.eq("key", source.accountId).eq("currency", source.currency)
+        : assets;
+    })
     .collect();
+  const grouped =
+    selection &&
+    "meta" in selection &&
+    accounts.length >
+      (await selection.meta.getTransactionMetrics()).databaseQueries.remaining
+      ? await balancesByAccount(db, userId)
+      : null;
   const balances = await Promise.all(
     accounts.map(async (account) => {
-      const balance = await accountBalance(db, userId, account._id);
+      const balance = grouped
+        ? (grouped.get(account._id) ?? null)
+        : await accountBalance(db, userId, account._id);
       if (balance === null) return null;
       const accountId = db.normalizeId("accounts", account.key);
       if (!accountId) throw new Error("Asset without a visible account");
@@ -79,7 +108,7 @@ export async function readBalances(db: Db, userId: Id<"users">) {
         accountId,
         ledgerAccountId: account._id,
         currency: account.currency,
-        balance,
+        balance: aggregate(balance),
       };
     }),
   );
@@ -266,19 +295,72 @@ async function savingsSource(db: Db, userId: Id<"users">, month: string) {
   return { entries: groups.flat(), accounts };
 }
 
-async function savingsQuote(db: Db, from: string, to: string, day: string) {
+async function savingsQuote(
+  db: Db,
+  from: string,
+  to: string,
+  day: string,
+  purpose: "month" | "goal" = "month",
+) {
   const [base, quote] = from < to ? [from, to] : [to, from];
-  const [rate, previous] = await db
-    .query("fxQuotes")
-    .withIndex("by_pair_day", (q) =>
-      q.eq("base", base).eq("quote", quote).lte("day", day),
-    )
-    .order("desc")
-    .take(2);
-  if (!rate || !validDay(rate.day) || rate.day === previous?.day) return null;
-  return from === base
-    ? { fromMinor: rate.baseMinor, toMinor: rate.quoteMinor }
-    : { fromMinor: rate.quoteMinor, toMinor: rate.baseMinor };
+  let before: string | undefined;
+  while (true) {
+    const [rate, previous] = await db
+      .query("fxQuotes")
+      .withIndex("by_pair_day", (q) => {
+        const pair = q.eq("base", base).eq("quote", quote);
+        return before === undefined
+          ? pair.lte("day", day)
+          : pair.lt("day", before);
+      })
+      .order("desc")
+      .take(2);
+    if (!rate) return null;
+    if (
+      validDay(rate.day) &&
+      rate.day !== previous?.day &&
+      rate.baseMinor > BigInt(0) &&
+      rate.quoteMinor > BigInt(0)
+    ) {
+      const [fromMinor, toMinor] =
+        from === base
+          ? [rate.baseMinor, rate.quoteMinor]
+          : [rate.quoteMinor, rate.baseMinor];
+      return { fromMinor, toMinor, dates: [{ from, to, day: rate.day }] };
+    }
+    if (purpose === "month") return null;
+    before = rate.day;
+  }
+}
+
+export function goalRateReader(db: Db, today: string) {
+  const rates = new Map<string, ReturnType<typeof savingsQuote>>();
+  function pair(from: string, to: string) {
+    const key = from + ":" + to;
+    const cached = rates.get(key);
+    if (cached) return cached;
+    const pending = savingsQuote(db, from, to, today, "goal");
+    rates.set(key, pending);
+    return pending;
+  }
+  return async (from: string, to: string) => {
+    const direct = await pair(from, to);
+    if (from === "USD" || to === "USD" || direct?.dates[0].day === today)
+      return direct;
+    const [left, right] = await Promise.all([
+      pair(from, "USD"),
+      pair("USD", to),
+    ]);
+    if (!left || !right) return direct;
+    const dates = [...left.dates, ...right.dates];
+    if (direct && dates.some(({ day }) => day <= direct.dates[0].day))
+      return direct;
+    return {
+      fromMinor: left.fromMinor * right.fromMinor,
+      toMinor: left.toMinor * right.toMinor,
+      dates,
+    };
+  };
 }
 
 export async function readMonthlySavings(

@@ -25,7 +25,7 @@ Opening balances and movements between owned assets have no effect. This include
 
 Use the cash account currency for the breakdown. For a EUR 20 purchase charged as USD 22 the USD result uses the actual debit and the EUR result uses the recorded EUR amount. A separate fee has its own currency. For any other currency, convert the cash amount at the latest quote on or before the entry date. Round each estimate to the nearest target minor unit, with ties away from zero.
 
-`fxQuotes` holds shared market quotes. Store the two currency codes in ascending order as `base` and `quote`. One row per pair and ISO day equates positive `baseMinor` and `quoteMinor` amounts. For example, 100 EUR cents equal 125 USD cents. Read either direction using integer arithmetic. A duplicate latest date or an invalid quote leaves the conversion unresolved. User functions have read-only access. Scheduled ingestion belongs to stage 08. An empty quote table still allows totals from recorded amounts.
+`fxQuotes` holds shared market quotes. Store the two currency codes in ascending order as `base` and `quote`. One row per pair and ISO day equates positive `baseMinor` and `quoteMinor` amounts. For example, 100 EUR cents equal 125 USD cents. Read either direction using integer arithmetic. A duplicate latest date or an invalid quote leaves the conversion unresolved. User functions have read-only access. The [daily job for goals](05-savings-goals.md) supplies USD pairs. Stage 08 retains the provider review. An empty quote table still allows totals from recorded amounts.
 
 ## Verification
 

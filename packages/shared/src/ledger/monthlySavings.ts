@@ -54,6 +54,13 @@ function cashFlows(lines: Entry[]): CashFlow[] {
   return flows;
 }
 
+export function currencyBreakdown(native: ReadonlyMap<string, bigint>) {
+  return Array.from(native, ([currency, amount]) => ({
+    currency,
+    amount,
+  })).sort((a, b) => a.currency.localeCompare(b.currency));
+}
+
 export function prepareSavings(entries: readonly Entry[], currency: string) {
   const groups = new Map<string, Entry[]>();
   for (const entry of entries) {
@@ -85,10 +92,7 @@ export function prepareSavings(entries: readonly Entry[], currency: string) {
       }
     }
   }
-  const byCurrency = Array.from(native, ([currency, amount]) => ({
-    currency,
-    amount,
-  })).sort((a, b) => a.currency.localeCompare(b.currency));
+  const byCurrency = currencyBreakdown(native);
   return { byCurrency, exact, conversions: [...conversions.values()] };
 }
 
@@ -104,6 +108,14 @@ export function savingsTotal(
 ) {
   if (!byCurrency.length)
     return { status: "empty" as const, total: null, missingRates: [] };
+  return valueSavings(exact, conversions, quotes);
+}
+
+export function valueSavings(
+  exact: bigint,
+  conversions: readonly Conversion[],
+  quotes: readonly (SavingsQuote | null)[],
+) {
   const missingRates = [];
   let total = exact;
   for (const [index, conversion] of conversions.entries()) {
