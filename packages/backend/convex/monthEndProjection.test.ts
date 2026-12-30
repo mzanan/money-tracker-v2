@@ -355,6 +355,39 @@ it("reads only active reminders through month end while keeping the full calenda
   expect(result).toMatchObject({ status: "exact", total: 25000n });
 });
 
+it("blocks the rest of a weekly series when a reopened installment is overdue", async () => {
+  const { project, post, user, reminder } = await example();
+  await post(300);
+  const first = "2027-01-01";
+  const second = "2027-01-02";
+  const id = await user.mutation(api.reminders.create, {
+    ...reminder,
+    frequency: "WEEKLY",
+    dueOn: first,
+    direction: "expense",
+  });
+  const unpaid = await project(second);
+  expect(unpaid).toMatchObject({
+    status: "incomplete",
+    gaps: [{ reminderId: id, dueOn: first, reason: "overdue" }],
+    byCurrency: [{ expense: 0n }],
+  });
+  const transaction = await post(50, "expense", first);
+  await user.mutation(api.reminders.pay, {
+    id,
+    expectedVersion: 1,
+    dueOn: first,
+    movement: { id: transaction, expectedVersion: 1 },
+  });
+  expect((await project(second)).total).toBe(5000n);
+  await user.mutation(api.ledger.remove, {
+    id: transaction,
+    expectedVersion: 2,
+    paymentChoice: "reopen",
+  });
+  expect(await project(second)).toEqual(unpaid);
+});
+
 it("reopens exactly the original installments of a stopped series", async () => {
   const { project, post, user, reminder } = await example();
   await post(300);
@@ -388,6 +421,35 @@ it("reopens exactly the original installments of a stopped series", async () => 
   expect((await project(first)).byCurrency).toMatchObject([
     { posted: 30000n, expense: 10000n },
   ]);
+});
+
+it("reports an unrepresentable monthly balance even if a later debit offsets it", async () => {
+  const { t, user, post, project } = await example();
+  await post(100);
+  const [asset] = await user.query(api.ledger.balances, {});
+  const max = (1n << 63n) - 1n;
+  await t.run(async ({ db }) => {
+    const accountId = asset.ledgerAccountId;
+    const { userId, currency } = (await db.get("ledgerAccounts", accountId))!;
+    for (const [month, sum, count] of [
+      ["2027-01", max - 9999n, 1024],
+      ["2027-02", -1n, 1],
+    ] as const)
+      await db.insert("accountMonthTotals", {
+        userId,
+        accountId,
+        currency,
+        month,
+        sum,
+        count,
+      });
+  });
+  expect(await project("2027-01-01")).toMatchObject({
+    status: "outOfRange",
+    total: null,
+    byCurrency: [{ currency: "USD", posted: null, remaining: null }],
+  });
+  expect((await project("2027-02-01")).total).toBe(max);
 });
 
 it("keeps native values when the converted total exceeds the storage range", async () => {

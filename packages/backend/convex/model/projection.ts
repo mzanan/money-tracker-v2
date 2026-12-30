@@ -5,7 +5,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { liabilities } from "./debts";
 import { fundsBySource, userGoals } from "./goals";
-import { accountBalance, nullableAmount, valuationReader } from "./ledgerRead";
+import { accountSum, nullableAmount, valuationReader } from "./ledgerRead";
 import { dueMoney } from "./reminders";
 
 type Reader = QueryCtx & { user: Doc<"users"> };
@@ -36,7 +36,6 @@ const zero = BigInt(0);
 async function* occurrences(
   ctx: Reader,
   reminder: Doc<"reminders">,
-  today: string,
   through: string,
 ): AsyncGenerator<Due> {
   let remaining =
@@ -66,7 +65,6 @@ async function* occurrences(
       accountId: reminder.accountId,
     };
     if (
-      dueOn < today ||
       reminder.frequency !== "WEEKLY" ||
       Number(through.slice(-2)) - Number(dueOn.slice(-2)) < 7
     )
@@ -107,7 +105,7 @@ async function readSchedule(ctx: Reader, today: string, through: string) {
   const gaps: Gap[] = [];
   for await (const { debtId, nextDueOn } of liabilities(ctx)) {
     if (!nextDueOn || nextDueOn > through) continue;
-    const balance = await accountBalance(ctx.db, ctx.user._id, debtId, month);
+    const balance = await accountSum(ctx.db, ctx.user._id, debtId, month);
     if (balance !== null && balance !== zero)
       gaps.push({ reason: "unknownInstallment", debtId, dueOn: nextDueOn });
   }
@@ -118,8 +116,10 @@ async function readSchedule(ctx: Reader, today: string, through: string) {
     );
   const pending = [];
   for await (const reminder of reminders) {
-    for await (const due of occurrences(ctx, reminder, today, through))
+    for await (const due of occurrences(ctx, reminder, through)) {
       pending.push({ reminderId: reminder._id, ...due });
+      if (due.dueOn < today) break;
+    }
   }
   return { pending, gaps };
 }
