@@ -13,6 +13,7 @@ import {
 } from "./model/accounts";
 import { deleteTransaction } from "./model/ledgerWrite";
 import { readBalanceSummary } from "./model/debts";
+import { readCurrentBalances } from "./model/currentBalances";
 import { monthEndProjection as projectMonth } from "./model/projection";
 import {
   readBalances,
@@ -94,6 +95,10 @@ export const balances = userQuery({
 export const balanceSummary = userQuery({
   args: {},
   handler: readBalanceSummary,
+});
+export const currentBalances = userQuery({
+  args: { today: v.string(), currency: v.string() },
+  handler: readCurrentBalances,
 });
 
 export const createAccount = userMutation({

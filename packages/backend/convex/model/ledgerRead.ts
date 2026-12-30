@@ -51,19 +51,32 @@ export function totalsIn(db: Db, userId: Id<"users">, month: string) {
       q.eq("userId", userId).eq("month", month),
     );
 }
+export function accountMonths(
+  db: Db,
+  userId: Id<"users">,
+  accountId: Id<"ledgerAccounts">,
+  throughMonth?: string,
+) {
+  return db
+    .query("accountMonthTotals")
+    .withIndex("by_user_account_month", (q) => {
+      const range = q.eq("userId", userId).eq("accountId", accountId);
+      return throughMonth ? range.lte("month", throughMonth) : range;
+    });
+}
+
 export async function accountSum(
   db: Db,
   userId: Id<"users">,
   accountId: Id<"ledgerAccounts">,
   throughMonth?: string,
 ) {
-  const rows = await db
-    .query("accountMonthTotals")
-    .withIndex("by_user_account_month", (q) => {
-      const range = q.eq("userId", userId).eq("accountId", accountId);
-      return throughMonth ? range.lte("month", throughMonth) : range;
-    })
-    .collect();
+  const rows = await accountMonths(
+    db,
+    userId,
+    accountId,
+    throughMonth,
+  ).collect();
   if (!rows.length) return null;
   return rows.reduce((sum, row) => sum + row.sum, BigInt(0));
 }
@@ -94,19 +107,9 @@ async function balancesByAccount(
   return sums;
 }
 
-export async function readBalances(
-  db: Db,
-  userId: Id<"users">,
-  selection?:
-    | { accountId: Id<"accounts">; currency: string }
-    | { meta: QueryCtx["meta"]; throughMonth?: string },
-) {
-  const source = selection && "accountId" in selection ? selection : null;
-  const throughMonth =
-    selection && "throughMonth" in selection
-      ? selection.throughMonth
-      : undefined;
-  const accounts = await db
+type Source = { accountId: Id<"accounts">; currency: string };
+export function assetAccounts(db: Db, userId: Id<"users">, source?: Source) {
+  return db
     .query("ledgerAccounts")
     .withIndex("by_user_identity", (q) => {
       const assets = q.eq("userId", userId).eq("kind", "asset");
@@ -115,6 +118,34 @@ export async function readBalances(
         : assets;
     })
     .collect();
+}
+
+export function assetBalance(
+  db: Db,
+  account: Doc<"ledgerAccounts">,
+  balance: bigint,
+) {
+  const accountId = db.normalizeId("accounts", account.key);
+  if (!accountId) throw new Error("Asset without a visible account");
+  return {
+    accountId,
+    ledgerAccountId: account._id,
+    currency: account.currency,
+    balance,
+  };
+}
+
+export async function readBalances(
+  db: Db,
+  userId: Id<"users">,
+  selection?: Source | { meta: QueryCtx["meta"]; throughMonth?: string },
+) {
+  const source = selection && "accountId" in selection ? selection : undefined;
+  const throughMonth =
+    selection && "throughMonth" in selection
+      ? selection.throughMonth
+      : undefined;
+  const accounts = await assetAccounts(db, userId, source);
   const quoteReads = throughMonth ? CURRENCY_CODES.length * 2 : 0;
   const grouped =
     selection &&
@@ -129,14 +160,11 @@ export async function readBalances(
         ? (grouped.get(account._id) ?? null)
         : await accountSum(db, userId, account._id, throughMonth);
       if (balance === null) return null;
-      const accountId = db.normalizeId("accounts", account.key);
-      if (!accountId) throw new Error("Asset without a visible account");
-      return {
-        accountId,
-        ledgerAccountId: account._id,
-        currency: account.currency,
-        balance: throughMonth ? balance : aggregate(balance),
-      };
+      return assetBalance(
+        db,
+        account,
+        throughMonth ? balance : aggregate(balance),
+      );
     }),
   );
   return balances.filter((row) => row !== null);

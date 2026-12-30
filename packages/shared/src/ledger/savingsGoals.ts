@@ -42,7 +42,7 @@ export function prepareGoal(
     native.set(currency, (native.get(currency) ?? zero) + amount);
   const byCurrency = currencyBreakdown(native);
   const conversions = byCurrency
-    .filter(({ currency }) => currency !== target)
+    .filter(({ currency, amount }) => currency !== target && amount !== zero)
     .map(({ currency, amount }) => ({
       currency,
       occurredOn: today,

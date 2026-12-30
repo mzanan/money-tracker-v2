@@ -85,7 +85,10 @@ export async function openDebt(
 }
 
 async function liabilityBalance(ctx: Reader, id: Id<"ledgerAccounts">) {
-  const balance = await accountBalance(ctx.db, ctx.user._id, id);
+  return checkedLiability(await accountBalance(ctx.db, ctx.user._id, id));
+}
+
+export function checkedLiability(balance: bigint | null) {
   if (balance === null) throw new ConvexError("Missing debt balance");
   if (balance > BigInt(0)) throw new ConvexError("Invalid debt balance");
   return balance;

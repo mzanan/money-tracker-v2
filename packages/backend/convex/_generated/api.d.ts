@@ -16,6 +16,8 @@ import type * as ledger from "../ledger.js";
 import type * as ledgerSchema from "../ledgerSchema.js";
 import type * as model_accounts from "../model/accounts.js";
 import type * as model_amounts from "../model/amounts.js";
+import type * as model_balancesThroughDay from "../model/balancesThroughDay.js";
+import type * as model_currentBalances from "../model/currentBalances.js";
 import type * as model_debts from "../model/debts.js";
 import type * as model_goals from "../model/goals.js";
 import type * as model_ledgerRead from "../model/ledgerRead.js";
@@ -56,6 +58,8 @@ declare const fullApi: ApiFromModules<{
   ledgerSchema: typeof ledgerSchema;
   "model/accounts": typeof model_accounts;
   "model/amounts": typeof model_amounts;
+  "model/balancesThroughDay": typeof model_balancesThroughDay;
+  "model/currentBalances": typeof model_currentBalances;
   "model/debts": typeof model_debts;
   "model/goals": typeof model_goals;
   "model/ledgerRead": typeof model_ledgerRead;
