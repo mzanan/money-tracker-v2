@@ -24,6 +24,7 @@ import type * as model_operations from "../model/operations.js";
 import type * as model_ownership from "../model/ownership.js";
 import type * as model_paymentLinks from "../model/paymentLinks.js";
 import type * as model_preferences from "../model/preferences.js";
+import type * as model_projection from "../model/projection.js";
 import type * as model_rates from "../model/rates.js";
 import type * as model_reconcile from "../model/reconcile.js";
 import type * as model_reminders from "../model/reminders.js";
@@ -63,6 +64,7 @@ declare const fullApi: ApiFromModules<{
   "model/ownership": typeof model_ownership;
   "model/paymentLinks": typeof model_paymentLinks;
   "model/preferences": typeof model_preferences;
+  "model/projection": typeof model_projection;
   "model/rates": typeof model_rates;
   "model/reconcile": typeof model_reconcile;
   "model/reminders": typeof model_reminders;

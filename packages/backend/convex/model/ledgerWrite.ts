@@ -413,12 +413,13 @@ export async function postReminderMovement(
   ctx: Writer,
   reminderId: Id<"reminders">,
   source: LedgerDraft | EditTarget,
+  direction: Doc<"reminders">["direction"],
 ) {
   await requireOwned(ctx, "reminders", reminderId);
   if ("lines" in source) {
     if (source.externalRefs.length) throw new Error("Link an existing import");
     await validateDraft(ctx, source);
-    const details = await paymentDetails(ctx, source);
+    const details = await paymentDetails(ctx, source, direction);
     const transactionId = await write(
       ctx,
       { ...source, recurringId: reminderId },
@@ -429,7 +430,7 @@ export async function postReminderMovement(
   const { draft } = await readDraft(ctx.db, ctx.user._id, source.id);
   if (draft.debtId) throw new Error("Cannot link a debt movement");
   if (draft.recurringId !== null) throw new Error("Movement already linked");
-  const details = await paymentDetails(ctx, draft);
+  const details = await paymentDetails(ctx, draft, direction);
   const { version } = await saveRevision(ctx, source);
   await ctx.db.patch("ledgerTransactions", source.id, {
     recurringId: reminderId,
@@ -500,7 +501,7 @@ export async function replaceTransaction(
     await ctx.db.patch(
       "reminderPayments",
       payment._id,
-      await paymentDetails(ctx, draft),
+      await paymentDetails(ctx, draft, payment.direction),
     );
     return write(ctx, { ...draft, recurringId }, deltas, replacement);
   }

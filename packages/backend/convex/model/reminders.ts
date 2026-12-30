@@ -1,6 +1,6 @@
 import { readPreferences } from "./preferences";
 import { nextReminderDue } from "@money-tracker/shared";
-import { ConvexError, type Infer } from "convex/values";
+import { ConvexError, type Infer, type ObjectType } from "convex/values";
 import { validDay } from "@money-tracker/shared/ledger/posting";
 import { storageScale } from "@money-tracker/shared/ledger/currencies";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -18,9 +18,7 @@ import { requireOwned } from "./ownership";
 import { checkVersion, initialVersion, nextVersion } from "./versions";
 
 type Reader = QueryCtx & { user: Doc<"users"> };
-type Fields = {
-  [K in keyof typeof reminderFields]: Infer<(typeof reminderFields)[K]>;
-};
+type Fields = ObjectType<typeof reminderFields>;
 
 function positiveInteger(n: number | null, max: number) {
   return n !== null && Number.isInteger(n) && n >= 1 && n <= max;
@@ -55,7 +53,12 @@ async function validatedFields(
     const account = await requireOwned(ctx, "accounts", input.accountId);
     if (account.archived) throw new Error("Account archived");
   }
-  return { ...input, label, note };
+  return {
+    ...input,
+    label,
+    note,
+    direction: input.direction ?? previous?.direction,
+  };
 }
 
 export async function createReminder(ctx: Writer, input: Fields) {
@@ -70,9 +73,9 @@ export async function createReminder(ctx: Writer, input: Fields) {
   });
 }
 
-function dueMoney(reminder: Doc<"reminders">) {
+export function dueMoney(reminder: Doc<"reminders">, dueOn = reminder.dueOn) {
   const previous = reminder.pastAmounts?.find(
-    (entry) => entry.through >= reminder.dueOn,
+    (entry) => entry.through >= dueOn,
   );
   return previous ? previous.money : reminder.money;
 }
@@ -121,6 +124,8 @@ export async function listReminders(ctx: Reader, cursor: string | null) {
           : null;
         return {
           ...fields,
+          dueDirection:
+            (reopened ? reopened.direction : reminder.direction) ?? null,
           dueMoney: reopened ? reopened.money : dueMoney(reminder),
         };
       }),
@@ -272,6 +277,7 @@ export async function recordPayment(ctx: Writer, payment: Payment) {
     pending?.dueOn ??
     reminder.resumeDueOn ??
     (completed ? dueOn : nextReminderDue(reminder));
+  const direction = existing ? existing.direction : reminder.direction;
   const details =
     "paidOn" in payment
       ? {
@@ -286,6 +292,7 @@ export async function recordPayment(ctx: Writer, payment: Payment) {
           "operation" in payment.movement
             ? buildDraft(payment.movement.operation)
             : payment.movement,
+          direction,
         );
   if (existing)
     await ctx.db.patch("reminderPayments", existing._id, {
@@ -297,6 +304,7 @@ export async function recordPayment(ctx: Writer, payment: Payment) {
     (await ctx.db.insert("reminderPayments", {
       userId,
       reminderId: id,
+      direction,
       dueOn,
       installment,
       ...details,

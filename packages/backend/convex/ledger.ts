@@ -13,6 +13,7 @@ import {
 } from "./model/accounts";
 import { deleteTransaction } from "./model/ledgerWrite";
 import { readBalanceSummary } from "./model/debts";
+import { monthEndProjection as projectMonth } from "./model/projection";
 import {
   readBalances,
   readMonth,
@@ -81,6 +82,10 @@ export const monthTotals = userQuery({
 export const monthlySavings = userQuery({
   args: { month: v.string(), currency: v.string() },
   handler: (ctx, args) => readMonthlySavings(ctx.db, ctx.user._id, args),
+});
+export const monthEndProjection = userQuery({
+  args: { today: v.string(), currency: v.string() },
+  handler: projectMonth,
 });
 export const balances = userQuery({
   args: {},
