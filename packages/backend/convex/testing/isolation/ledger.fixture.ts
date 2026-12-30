@@ -3,6 +3,7 @@ import { api } from "../../_generated/api";
 import { day } from "../ledger.fixture";
 import type { IsolationCases } from "../isolation.fixture";
 import type { Harness } from "../harness.fixture";
+import { rent } from "./reminders.fixture";
 const fields = { name: "Wise", currencies: [] };
 const submissionId = "same-key";
 async function foreign(h: Harness) {
@@ -70,6 +71,27 @@ export const isolationCases: IsolationCases = {
   "ledger:balanceSummary": async (h) => {
     await foreign(h);
     expect(await h.asAlice.query(api.ledger.balanceSummary, {})).toEqual([]);
+  },
+  "ledger:monthEndProjection": async (h) => {
+    const { operation } = await foreign(h);
+    await h.asBob.mutation(api.reminders.create, {
+      ...rent,
+      accountId: operation.accountId,
+      direction: "income",
+      dueOn: day,
+    });
+    const args = { today: day, currency: "USD" };
+    expect(
+      await h.asAlice.query(api.ledger.monthEndProjection, args),
+    ).toMatchObject({
+      status: "empty",
+      byCurrency: [],
+      total: null,
+      gaps: [],
+    });
+    expect(
+      (await h.asBob.query(api.ledger.monthEndProjection, args)).total,
+    ).toBe(rent.money.amount - operation.money.amount);
   },
   "ledger:monthlySavings": async (h) => {
     await foreign(h);

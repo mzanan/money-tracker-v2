@@ -1,16 +1,12 @@
 import { ConvexError } from "convex/values";
 import { storageScale } from "@money-tracker/shared/ledger/currencies";
 import { validDay } from "@money-tracker/shared/ledger/posting";
-import {
-  goalFunds,
-  prepareGoal,
-} from "@money-tracker/shared/ledger/savingsGoals";
-import { valueSavings } from "@money-tracker/shared/ledger/monthlySavings";
+import { goalFunds } from "@money-tracker/shared/ledger/savingsGoals";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { listAccounts } from "./accounts";
 import { aggregate } from "./amounts";
-import { goalRateReader, readBalances } from "./ledgerRead";
+import { valuationReader, readBalances } from "./ledgerRead";
 import { validateSubmissionId, type Writer } from "./ledgerWrite";
 import { requireOwned } from "./ownership";
 import { initialVersion, nextVersion } from "./versions";
@@ -24,7 +20,7 @@ type NewGoal = Pick<Goal, "name" | "icon" | "submissionId" | "target"> & {
 const zero = BigInt(0);
 const goalLabel = /^[\s\S]{1,80}$/u;
 
-function userGoals({ db, user }: Reader) {
+export function userGoals({ db, user }: Reader) {
   return db
     .query("savingsGoals")
     .withIndex("by_user_submission", (q) => q.eq("userId", user._id))
@@ -96,9 +92,16 @@ function reservations(goals: Goal[]) {
   return amounts;
 }
 
-async function fundsBySource(ctx: Reader, goals: Goal[]) {
+export async function fundsBySource(
+  ctx: Reader,
+  goals: Goal[],
+  throughMonth?: string,
+) {
   const accounts = await listAccounts(ctx, true);
-  const balances = await readBalances(ctx.db, ctx.user._id, { meta: ctx.meta });
+  const balances = await readBalances(ctx.db, ctx.user._id, {
+    meta: ctx.meta,
+    throughMonth,
+  });
   const owners = new Map(accounts.map((account) => [account.id, account]));
   const sources = reservations(goals);
   const recorded = new Map<string, bigint>();
@@ -108,7 +111,7 @@ async function fundsBySource(ctx: Reader, goals: Goal[]) {
     if (!sources.has(id))
       sources.set(id, { accountId, currency, reserved: zero });
   }
-  return new Map(
+  const funds = new Map(
     Array.from(sources, ([id, { accountId, currency, reserved }]) => {
       const account = owners.get(accountId);
       if (!account) throw new Error("Unknown goal source");
@@ -121,6 +124,7 @@ async function fundsBySource(ctx: Reader, goals: Goal[]) {
       return [id, { accountId, ...source }] as const;
     }),
   );
+  return { funds, owners };
 }
 
 export async function setGoalAllocation(
@@ -160,70 +164,31 @@ export async function setGoalAllocation(
   return version;
 }
 
-function goalAmount(value: bigint | null) {
-  return value === null || BigInt.asIntN(64, value) !== value ? null : value;
-}
-
-function goalStatus(
-  unknown: boolean,
-  short: boolean,
-  stale: boolean,
-  overflow: boolean,
-  status: ReturnType<typeof valueSavings>["status"],
-) {
-  if (unknown) return "unknownBalance";
-  if (short) return "shortfall";
-  if (overflow) return "outOfRange";
-  if (stale && status === "estimated") return "stale";
-  return status;
-}
-
 export async function listGoals(ctx: Reader, { today }: { today: string }) {
   if (!validDay(today)) throw new Error("Invalid valuation date");
   const goals = await userGoals(ctx);
-  const rate = goalRateReader(ctx.db, today);
+  const estimate = valuationReader(ctx.db, today);
   const estimates = await Promise.all(
     goals.map(async (goal) => {
       const { allocations, target } = goal;
-      const { exact, conversions, byCurrency } = prepareGoal(
-        allocations,
-        target.currency,
-        today,
-      );
-      const quotes = await Promise.all(
-        conversions.map(({ currency }) => rate(currency, target.currency)),
-      );
-      const valuation = valueSavings(exact, conversions, quotes);
-      const dates = quotes.flatMap((quote) => quote?.dates ?? []);
-      const quoteDates = [
-        ...new Map(dates.map((d) => [d.from + ":" + d.to, d])).values(),
-      ];
-      return { goal, valuation, quoteDates, byCurrency };
+      return {
+        goal,
+        ...(await estimate(target.currency, allocations)),
+      };
     }),
   );
-  const funds = await fundsBySource(ctx, goals);
-  const rows = estimates.map(({ goal, valuation, quoteDates, byCurrency }) => {
+  const { funds } = await fundsBySource(ctx, goals);
+  const rows = estimates.map(({ goal, valuation, byCurrency }) => {
     const { _id: id, name, icon, target, dueOn, version, allocations } = goal;
     const gaps = allocations.map((a) => funds.get(sourceOf(a))?.shortfall);
     const unknown = gaps.some((gap) => gap == null);
     const short = gaps.some((gap) => gap != null && gap > zero);
-    const stale = quoteDates.some(({ day }) => day < today);
-    const native = byCurrency.map(({ currency, amount }) => ({
-      currency,
-      amount: goalAmount(amount),
-    }));
-    const converted = goalAmount(valuation.total);
-    const overflow =
-      (valuation.total !== null && converted === null) ||
-      native.some((row) => row.amount === null);
-    const status = goalStatus(
-      unknown,
-      short,
-      stale,
-      overflow,
-      valuation.status,
-    );
-    const total = unknown || short || overflow ? null : converted;
+    const status = unknown
+      ? ("unknownBalance" as const)
+      : short
+        ? ("shortfall" as const)
+        : valuation.status;
+    const total = unknown || short ? null : valuation.total;
     const reached = total === null ? null : total >= target.amount;
     const overdue =
       dueOn && dueOn < today ? (reached === null ? null : !reached) : false;
@@ -236,9 +201,9 @@ export async function listGoals(ctx: Reader, { today }: { today: string }) {
       version,
       allocations,
       hasContributions: allocations.length > 0,
-      quoteDates,
+      quoteDates: valuation.quoteDates,
       hasShortfall: short,
-      byCurrency: native,
+      byCurrency,
       status,
       total,
       reached,

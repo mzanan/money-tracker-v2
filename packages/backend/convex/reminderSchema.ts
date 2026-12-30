@@ -1,14 +1,16 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
-import { money } from "./ledgerSchema";
+import { flowOperation, money } from "./ledgerSchema";
 
 const userId = v.id("users");
 const dueOn = v.string();
 const reminderId = v.id("reminders");
 const nullableMoney = v.union(money, v.null());
+const direction = v.optional(flowOperation.fields.kind);
 
 export const reminderFields = {
   label: v.string(),
+  direction,
   dueOn,
   frequency: v.union(
     v.literal("WEEKLY"),
@@ -36,10 +38,13 @@ export const reminderTables = {
     installmentsPaid: v.number(),
     active: v.boolean(),
     stopped: v.optional(v.boolean()),
-  }).index("by_user_due", ["userId", "dueOn"]),
+  })
+    .index("by_user_due", ["userId", "dueOn"])
+    .index("by_user_active_due", ["userId", "active", "dueOn"]),
   reminderPayments: defineTable({
     userId,
     reminderId,
+    direction,
     transactionId: v.optional(v.union(v.id("ledgerTransactions"), v.null())),
     dueOn,
     paidOn: v.union(v.string(), v.null()),

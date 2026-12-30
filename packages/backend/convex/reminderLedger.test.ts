@@ -177,3 +177,95 @@ it("does not count linked income twice or turn it into an opening balance", asyn
   expect(await balance()).toBe(99000n);
   expect(await history()).toMatchObject([{ transactionId: id }]);
 });
+
+it("keeps a scheduled receipt distinct from an expense through linking, edits and reopening", async () => {
+  const { asBob: user } = await setup();
+  const accountId = await user.mutation(api.ledger.createAccount, {
+    name: "Wise",
+    currencies: [],
+  });
+  const fields = { ...rent, accountId, label: "Monthly" };
+  const id = await user.mutation(api.reminders.create, {
+    ...fields,
+    direction: "income",
+  });
+  const list = async () => (await user.query(api.reminders.list, {})).page[0];
+  const history = async () =>
+    (await user.query(api.reminders.history, { id })).page;
+  const expense = {
+    kind: "expense" as const,
+    accountId,
+    occurredOn: rent.dueOn,
+    money: rent.money,
+  };
+  const args = { id, expectedVersion: 1, dueOn: rent.dueOn };
+  const debit = await postNew(user, expense);
+  for (const movement of [
+    { operation: expense },
+    { id: debit, expectedVersion: 1 },
+  ]) {
+    await expect(
+      user.mutation(api.reminders.pay, { ...args, movement }),
+    ).rejects.toThrow("DIRECTION_MISMATCH");
+  }
+  expect(await list()).toMatchObject({ dueDirection: "income", version: 1 });
+  expect(await history()).toEqual([]);
+  const income = { ...expense, kind: "income" as const };
+  await user.mutation(api.reminders.pay, {
+    ...args,
+    movement: { operation: income },
+  });
+  const [payment] = await history();
+  expect(payment.direction).toBe("income");
+  if (!payment.transactionId) throw new Error("Missing credit");
+  const target = { id: payment.transactionId, expectedVersion: 1 };
+  const update = { ...fields, id, expectedVersion: 2, dueOn: "2027-02-05" };
+  await user.mutation(api.reminders.update, {
+    ...update,
+    direction: "expense",
+  });
+  await expect(
+    user.mutation(api.ledger.replace, { ...target, operation: expense }),
+  ).rejects.toThrow("DIRECTION_MISMATCH");
+  expect(await history()).toEqual([payment]);
+  await user.mutation(api.ledger.remove, {
+    ...target,
+    paymentChoice: "reopen",
+  });
+  expect(await list()).toMatchObject({
+    dueDirection: "income",
+    direction: "expense",
+  });
+  await user.mutation(api.reminders.markPaidOnly, {
+    ...args,
+    expectedVersion: 4,
+    paidOn: rent.dueOn,
+  });
+  expect(await list()).toMatchObject({
+    dueDirection: "expense",
+    dueOn: update.dueOn,
+  });
+  expect(await history()).toMatchObject([{ direction: "income" }]);
+});
+
+it("does not guess the direction of legacy reminders or erase it on an older client's edit", async () => {
+  const { user, args } = await example();
+  const current = async () =>
+    (await user.query(api.reminders.list, {})).page[0];
+  expect((await current()).dueDirection).toBeNull();
+  await user.mutation(api.reminders.update, {
+    ...rent,
+    ...args,
+    direction: "expense",
+  });
+  await user.mutation(api.reminders.update, {
+    ...rent,
+    ...args,
+    label: "New",
+    expectedVersion: 2,
+  });
+  expect(await current()).toMatchObject({
+    label: "New",
+    dueDirection: "expense",
+  });
+});

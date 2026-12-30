@@ -3,13 +3,16 @@ import {
   splitLegsByDate,
 } from "@money-tracker/shared/ledger/movements";
 import {
+  CURRENCY_CODES,
   storageScale,
   isSupportedCurrency,
 } from "@money-tracker/shared/ledger/currencies";
 import {
   prepareSavings,
   savingsTotal,
+  valueSavings,
 } from "@money-tracker/shared/ledger/monthlySavings";
+import { prepareGoal } from "@money-tracker/shared/ledger/savingsGoals";
 import type { MovementLeg } from "@money-tracker/shared/ledger/ledger";
 import type { LedgerDraft } from "@money-tracker/shared/ledger/posting";
 import { validDay } from "@money-tracker/shared/ledger/posting";
@@ -48,26 +51,44 @@ export function totalsIn(db: Db, userId: Id<"users">, month: string) {
       q.eq("userId", userId).eq("month", month),
     );
 }
+export async function accountSum(
+  db: Db,
+  userId: Id<"users">,
+  accountId: Id<"ledgerAccounts">,
+  throughMonth?: string,
+) {
+  const rows = await db
+    .query("accountMonthTotals")
+    .withIndex("by_user_account_month", (q) => {
+      const range = q.eq("userId", userId).eq("accountId", accountId);
+      return throughMonth ? range.lte("month", throughMonth) : range;
+    })
+    .collect();
+  if (!rows.length) return null;
+  return rows.reduce((sum, row) => sum + row.sum, BigInt(0));
+}
+
 export async function accountBalance(
   db: Db,
   userId: Id<"users">,
   accountId: Id<"ledgerAccounts">,
 ) {
-  const rows = await db
-    .query("accountMonthTotals")
-    .withIndex("by_user_account_month", (q) =>
-      q.eq("userId", userId).eq("accountId", accountId),
-    )
-    .collect();
-  if (!rows.length) return null;
-  return aggregate(rows.reduce((sum, row) => sum + row.sum, BigInt(0)));
+  const sum = await accountSum(db, userId, accountId);
+  return sum === null ? null : aggregate(sum);
 }
 
-async function balancesByAccount(db: Db, userId: Id<"users">) {
+async function balancesByAccount(
+  db: Db,
+  userId: Id<"users">,
+  throughMonth?: string,
+) {
   const sums = new Map<Id<"ledgerAccounts">, bigint>();
-  const rows = db
-    .query("accountMonthTotals")
-    .withIndex("by_user_account_month", (q) => q.eq("userId", userId));
+  const totals = db.query("accountMonthTotals");
+  const rows = throughMonth
+    ? totals.withIndex("by_user_month", (q) =>
+        q.eq("userId", userId).lte("month", throughMonth),
+      )
+    : totals.withIndex("by_user_account_month", (q) => q.eq("userId", userId));
   for await (const { accountId, sum } of rows)
     sums.set(accountId, (sums.get(accountId) ?? BigInt(0)) + sum);
   return sums;
@@ -77,9 +98,14 @@ export async function readBalances(
   db: Db,
   userId: Id<"users">,
   selection?:
-    { accountId: Id<"accounts">; currency: string } | Pick<QueryCtx, "meta">,
+    | { accountId: Id<"accounts">; currency: string }
+    | { meta: QueryCtx["meta"]; throughMonth?: string },
 ) {
   const source = selection && "accountId" in selection ? selection : null;
+  const throughMonth =
+    selection && "throughMonth" in selection
+      ? selection.throughMonth
+      : undefined;
   const accounts = await db
     .query("ledgerAccounts")
     .withIndex("by_user_identity", (q) => {
@@ -89,18 +115,19 @@ export async function readBalances(
         : assets;
     })
     .collect();
+  const quoteReads = throughMonth ? CURRENCY_CODES.length * 2 : 0;
   const grouped =
     selection &&
     "meta" in selection &&
-    accounts.length >
+    accounts.length + quoteReads >
       (await selection.meta.getTransactionMetrics()).databaseQueries.remaining
-      ? await balancesByAccount(db, userId)
+      ? await balancesByAccount(db, userId, throughMonth)
       : null;
   const balances = await Promise.all(
     accounts.map(async (account) => {
       const balance = grouped
         ? (grouped.get(account._id) ?? null)
-        : await accountBalance(db, userId, account._id);
+        : await accountSum(db, userId, account._id, throughMonth);
       if (balance === null) return null;
       const accountId = db.normalizeId("accounts", account.key);
       if (!accountId) throw new Error("Asset without a visible account");
@@ -108,7 +135,7 @@ export async function readBalances(
         accountId,
         ledgerAccountId: account._id,
         currency: account.currency,
-        balance: aggregate(balance),
+        balance: throughMonth ? balance : aggregate(balance),
       };
     }),
   );
@@ -333,7 +360,7 @@ async function savingsQuote(
   }
 }
 
-export function goalRateReader(db: Db, today: string) {
+function goalRateReader(db: Db, today: string) {
   const rates = new Map<string, ReturnType<typeof savingsQuote>>();
   function pair(from: string, to: string) {
     const key = from + ":" + to;
@@ -359,6 +386,51 @@ export function goalRateReader(db: Db, today: string) {
       fromMinor: left.fromMinor * right.fromMinor,
       toMinor: left.toMinor * right.toMinor,
       dates,
+    };
+  };
+}
+
+export function nullableAmount(value: bigint | null) {
+  return value === null || BigInt.asIntN(64, value) !== value ? null : value;
+}
+
+export function valuationReader(db: Db, today: string) {
+  const rate = goalRateReader(db, today);
+  return async (target: string, amounts: Parameters<typeof prepareGoal>[0]) => {
+    const prepared = prepareGoal(amounts, target, today);
+    const { exact, conversions } = prepared;
+    const quotes = await Promise.all(
+      conversions.map(({ currency }) => rate(currency, target)),
+    );
+    const result = valueSavings(exact, conversions, quotes);
+    const dates = quotes.flatMap((quote) => quote?.dates ?? []);
+    const quoteDates = [
+      ...new Map(dates.map((d) => [d.from + ":" + d.to, d])).values(),
+    ];
+    const byCurrency = prepared.byCurrency.map(({ currency, amount }) => ({
+      currency,
+      amount: nullableAmount(amount),
+    }));
+    const converted = nullableAmount(result.total);
+    const overflow =
+      (result.total !== null && converted === null) ||
+      byCurrency.some((row) => row.amount === null);
+    const stale =
+      result.status === "estimated" &&
+      quoteDates.some(({ day }) => day < today);
+    const status = overflow
+      ? ("outOfRange" as const)
+      : stale
+        ? ("stale" as const)
+        : result.status;
+    return {
+      byCurrency,
+      valuation: {
+        status,
+        total: overflow ? null : converted,
+        quoteDates,
+        missingRates: result.missingRates,
+      },
     };
   };
 }

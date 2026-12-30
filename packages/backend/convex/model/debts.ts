@@ -132,7 +132,7 @@ export function payDebt(
   );
 }
 
-async function* liabilities(ctx: Reader) {
+export async function* liabilities(ctx: Reader) {
   for await (const row of ctx.db
     .query("ledgerAccounts")
     .withIndex("by_user_identity", (q) =>

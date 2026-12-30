@@ -1,3 +1,4 @@
+import { ConvexError } from "convex/values";
 import { nextVersion } from "./versions";
 import type { Doc } from "../_generated/dataModel";
 import type { LedgerDraft } from "@money-tracker/shared/ledger/posting";
@@ -6,7 +7,11 @@ import type { Writer } from "./ledgerWrite";
 import { stored } from "./amounts";
 import { requireOwned } from "./ownership";
 
-export async function paymentDetails(ctx: Writer, draft: LedgerDraft) {
+export async function paymentDetails(
+  ctx: Writer,
+  draft: LedgerDraft,
+  direction: Doc<"reminders">["direction"],
+) {
   const principal = draft.lines.filter((line) => line.role !== "fee");
   const assets = principal.filter((line) => line.account.kind === "asset");
   const categories = principal.filter(
@@ -28,6 +33,8 @@ export async function paymentDetails(ctx: Writer, draft: LedgerDraft) {
     (asset.amount < 0 ? "expense" : "income") !== category.account.kind
   )
     throw new Error("Expected a payment or income");
+  if (direction && category.account.kind !== direction)
+    throw new ConvexError({ code: "DIRECTION_MISMATCH" });
   const accountId = ctx.db.normalizeId("accounts", asset.account.key);
   if (!accountId) throw new Error("Unknown account");
   await requireOwned(ctx, "accounts", accountId);
